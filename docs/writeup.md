@@ -9,6 +9,12 @@ GoldenHour turns tracker telemetry into a response. It detects crashes and rollo
 ## Condense usage
 HTTP Input receives simulator, SOS page and operator posts. The Data Simulator adds telematics traffic. Our normalizer, detector and dispatcher run as custom transforms; Geofence, Alerts (stillness), Split and ksqlDB hotspots are prebuilt. Ten topics carry the flow from `telemetry.raw` to `dispatch.orders`, and the dashboard reads them with its own consumer group. The dashboard's pipeline strip shows per-topic rate and lag live.
 
+## Results
+Scored against the simulator's ground truth (all five scenarios over background traffic, 5 seeds, 15 real events): incident precision 1.00, recall 1.00, 5 of 5 accidental panics filtered, 0 pothole incidents, 0 incidents from background traffic. Impact to dispatch is 0 ms in event time (the order is cut on the packet that confirms the incident) and the pipeline needs about 15-35 ms of compute for the dispatching tick (p95, in-process, excluding broker and network). Reproduce with `python scripts/scorecard.py`; `tests/test_scenarios.py` asserts it. The scenarios are what the thresholds were tuned on, so these are regression checks, not field accuracy.
+
+## Minutes saved (estimate)
+Model: minutes saved = 30 min phone-call baseline - (impact to dispatch + ambulance ETA). The 30 min is the midpoint of the 25-35 min highway response quoted above. In the simulated scenarios this gives 16 min (S1 night crash), 17 min (S2 panic off route) and 12 min (S4, counted from the replacement ambulance after the first one stalls; 23 min if it had not). Projection, labelled an estimate: for every 1,000 comparable highway incidents dispatched this way, about 12,000-17,000 ambulance-minutes of waiting are removed. We do not claim a number of lives saved; the roughly 50,000 deaths a year linked to missing timely care (AIIMS and Law Commission figures above, against 1.72 lakh road deaths in 2023 per MoRTH) only show the size of the problem. ETAs are straight-line or precomputed routes without live traffic, so real savings will be smaller on congested roads.
+
 ## Stack
 Python 3.12, confluent-kafka, FastAPI, WebSocket, SQLite, Leaflet and OpenStreetMap, plain HTML/JS, Docker.
 

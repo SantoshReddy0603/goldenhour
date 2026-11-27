@@ -45,14 +45,14 @@ Exactly 10 topics, all prefixed with the team prefix: `telemetry.raw`, `telemetr
 
 ## Setup
 
-Local, no Condense: `docker compose up` (TODO: confirm service names and ports from pipeline agent), then open http://localhost:8080.
+Local, no Condense (Docker): `scripts/run_local.sh all` starts Redpanda, creates the topics, runs normalizer, detector and dispatcher, then plays all five scenarios. For the dashboard on live topics: `docker compose --profile dashboard up -d dashboard`, then open http://localhost:8080. Check the run with `python scripts/check_e2e.py --prefix <TOPIC_PREFIX>`.
 
 Dashboard alone with recorded data:
 ```
 pip install -r dashboard/requirements.txt
 cd dashboard && python app.py --replay replay/sample.jsonl
 ```
-On Condense: see [docs/condense-deploy.md](docs/condense-deploy.md) (TODO: link once written).
+On Condense: see [docs/condense-deploy.md](docs/condense-deploy.md).
 
 ### Environment variables (copy `.env.example` to `.env`)
 
@@ -67,9 +67,26 @@ On Condense: see [docs/condense-deploy.md](docs/condense-deploy.md) (TODO: link 
 | `DASHBOARD_PORT` | Dashboard port (default 8080) |
 | `LLM_API_KEY` | Optional. Rewrites the hospital brief; the template text is used when empty. `LLM_BASE_URL` and `LLM_MODEL` are optional extras for an OpenAI-compatible endpoint |
 
+## Results
+
+Measured against the simulator's ground truth: all five scenarios over the 30-vehicle background fleet, 5 random seeds, 15 real events (`python scripts/scorecard.py`; the same numbers are asserted in `tests/test_scenarios.py` and printed by `scripts/check_e2e.py` against a live topic set).
+
+| Metric | Result |
+|---|---|
+| Incident precision (raised incidents that were real) | 1.00 |
+| Incident recall (real crashes and panics dispatched) | 1.00 |
+| Accidental panics filtered (callback, no ambulance) | 5 of 5 (100%) |
+| Pothole spikes turned into incidents | 0 |
+| Incidents raised by background traffic | 0 |
+| Impact to dispatch, event time, p50 / p95 | 0 ms / 0 ms (dispatched on the packet that confirms it) |
+| Pipeline compute for the tick that dispatches, p50 / p95 | about 15-20 ms / 15-35 ms (in-process, no network or broker) |
+| Minutes saved per dispatched incident vs a 30 min phone call | 12 to 17 min (model, see write-up) |
+
+Broker and network time on Condense is not included; it is recorded separately in `docs/condense-deploy.md` once deployed. The scenarios are the ones the thresholds were tuned on, so treat precision and recall as regression checks, not field accuracy.
+
 ## Data generator and the 5 scenarios
 
-The simulator (`pipeline/`) drives about 30 vehicles and 6 ambulances on Bengaluru routes (TODO: exact command from pipeline agent). Scenarios: `s1_night_crash`, `s2_panic_deviation`, `s3_accidental_panic`, `s4_ambulance_stuck`, `s5_pothole`. Each is one `--scenario` run (TODO: confirm). To see all of them without any infrastructure use the replay command above.
+The simulator (`pipeline/`) drives about 30 vehicles and 6 ambulances on Bengaluru routes: `cd pipeline && ROLE=simulator python -m gh.main --scenario s1` (`--sink http --url <webhook>` posts to the Condense HTTP Input instead of Kafka). Scenarios: `s1_night_crash`, `s2_panic_deviation`, `s3_accidental_panic`, `s4_ambulance_stuck`, `s5_pothole`. Pass one with `--scenario`, several comma separated, or `all`. To see all of them without any infrastructure use the replay command above. The dashboard header has demo buttons for s1..s5: live, they inject that scenario's packets through the same path as the SOS page (`CONDENSE_WEBHOOK_URL`, or `telemetry.raw`); in replay mode they jump to the scenario.
 
 ## What is simulated
 

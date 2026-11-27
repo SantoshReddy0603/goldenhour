@@ -7,6 +7,6 @@
  "events": 15,
  "event_ms_p50": 0,
  "event_ms_p95": 0,
- "compute_ms_p50": 13.316,
- "compute_ms_p95": 17.314
+ "compute_ms_p50": 21.147,
+ "compute_ms_p95": 32.898
 }
