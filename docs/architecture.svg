@@ -1,0 +1,121 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1450 800" width="1450" height="800" font-family="Segoe UI, Roboto, Arial, sans-serif">
+<defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#94a3b8"/></marker></defs>
+<style>.bt{fill:#fff;font-size:15px;font-weight:700;text-anchor:middle}.bs{fill:#e2e8f0;font-size:11.5px;text-anchor:middle}.bg{fill:#fff;fill-opacity:.7;font-size:10px;text-anchor:middle;letter-spacing:.5px;text-transform:uppercase}
+.pt{fill:#bfdbfe;font:12px ui-monospace,Consolas,monospace;text-anchor:middle}.lb{fill:#94a3b8;font-size:11.5px}.ti{fill:#f1f5f9;font-size:24px;font-weight:700}.su{fill:#94a3b8;font-size:13px}.zone{fill:#5eead4;font-size:13px;font-weight:700;letter-spacing:.6px}</style>
+<rect width="1450" height="800" fill="#0a0e14"/>
+<text x="20" y="34" class="ti">GoldenHour: crash and panic response pipeline</text>
+<text x="20" y="54" class="su">Exactly 10 Kafka topics (organiser limit), each prefixed with the team prefix, for example byte-runners.telemetry.raw</text>
+<rect x="195" y="66" width="1215" height="520" rx="14" fill="#0f766e" fill-opacity=".07" stroke="#2dd4bf" stroke-dasharray="8 6"/>
+<text x="212" y="88" class="zone">CONDENSE WORKSPACE</text>
+<rect x="20" y="150" width="150" height="64" rx="9" fill="#475569" stroke="#e2e8f0" stroke-opacity=".35"/>
+<text x="95.0" y="172" class="bt">Vehicle simulator</text>
+<text x="95.0" y="189" class="bs">AIS-140 packets, 1 Hz</text>
+<text x="95.0" y="207" class="bg">outside Condense</text>
+<rect x="20" y="230" width="150" height="64" rx="9" fill="#475569" stroke="#e2e8f0" stroke-opacity=".35"/>
+<text x="95.0" y="252" class="bt">Passenger SOS page</text>
+<text x="95.0" y="269" class="bs">phone, browser GPS</text>
+<text x="95.0" y="287" class="bg">outside Condense</text>
+<rect x="385" y="96" width="130" height="60" rx="9" fill="#0f766e" stroke="#e2e8f0" stroke-opacity=".35"/>
+<text x="450.0" y="118" class="bt">2  Data Simulator</text>
+<text x="450.0" y="135" class="bs">telematics profile</text>
+<text x="450.0" y="149" class="bg">Condense prebuilt</text>
+<rect x="215" y="150" width="150" height="64" rx="9" fill="#0f766e" stroke="#e2e8f0" stroke-opacity=".35"/>
+<text x="290.0" y="172" class="bt">1  HTTP Input</text>
+<text x="290.0" y="189" class="bs">webhook connector</text>
+<text x="290.0" y="207" class="bg">Condense prebuilt</text>
+<rect x="395" y="168" width="120" height="28" rx="14" fill="#0b1626" stroke="#60a5fa"/>
+<text x="408" y="187" class="pt" textLength="94" lengthAdjust="spacingAndGlyphs" style="text-anchor:start">telemetry.raw</text>
+<rect x="545" y="150" width="150" height="64" rx="9" fill="#7c3aed" stroke="#e2e8f0" stroke-opacity=".35"/>
+<text x="620.0" y="172" class="bt">3  normalizer</text>
+<text x="620.0" y="189" class="bs">dedupe, validate, map</text>
+<text x="620.0" y="207" class="bg">custom transform</text>
+<rect x="725" y="168" width="120" height="28" rx="14" fill="#0b1626" stroke="#60a5fa"/>
+<text x="738" y="187" class="pt" textLength="94" lengthAdjust="spacingAndGlyphs" style="text-anchor:start">telemetry.clean</text>
+<rect x="875" y="150" width="140" height="64" rx="9" fill="#0f766e" stroke="#e2e8f0" stroke-opacity=".35"/>
+<text x="945.0" y="172" class="bt">4  Geofence</text>
+<text x="945.0" y="189" class="bs">black spots, hospitals</text>
+<text x="945.0" y="207" class="bg">Condense prebuilt</text>
+<rect x="1045" y="168" width="130" height="28" rx="14" fill="#0b1626" stroke="#60a5fa"/>
+<text x="1058" y="187" class="pt" textLength="104" lengthAdjust="spacingAndGlyphs" style="text-anchor:start">geofence.events</text>
+<rect x="1205" y="150" width="180" height="64" rx="9" fill="#7c3aed" stroke="#e2e8f0" stroke-opacity=".35"/>
+<text x="1295.0" y="172" class="bt">5  detector</text>
+<text x="1295.0" y="189" class="bs">crash, rollover, panic score</text>
+<text x="1295.0" y="207" class="bg">custom transform</text>
+<path d="M170 182 H213" fill="none" stroke="#94a3b8" stroke-width="2" marker-end="url(#ar)"/>
+<path d="M170 262 H190 V182" fill="none" stroke="#94a3b8" stroke-width="2" stroke-dasharray="6 5" marker-end="url(#ar)"/>
+<text x="22" y="312" class="lb">SOS POST via /api/sos</text>
+<path d="M450 156 V166" fill="none" stroke="#94a3b8" stroke-width="2" marker-end="url(#ar)"/>
+<path d="M365 182 H393" fill="none" stroke="#94a3b8" stroke-width="2" marker-end="url(#ar)"/>
+<path d="M515 182 H543" fill="none" stroke="#94a3b8" stroke-width="2" marker-end="url(#ar)"/>
+<path d="M695 182 H723" fill="none" stroke="#94a3b8" stroke-width="2" marker-end="url(#ar)"/>
+<path d="M845 182 H873" fill="none" stroke="#94a3b8" stroke-width="2" marker-end="url(#ar)"/>
+<path d="M1015 182 H1043" fill="none" stroke="#94a3b8" stroke-width="2" marker-end="url(#ar)"/>
+<path d="M1175 182 H1203" fill="none" stroke="#94a3b8" stroke-width="2" marker-end="url(#ar)"/>
+<rect x="1215" y="268" width="150" height="28" rx="14" fill="#0b1626" stroke="#60a5fa"/>
+<text x="1228" y="287" class="pt" textLength="124" lengthAdjust="spacingAndGlyphs" style="text-anchor:start">incidents.candidates</text>
+<rect x="1215" y="366" width="150" height="28" rx="14" fill="#0b1626" stroke="#60a5fa"/>
+<text x="1228" y="385" class="pt" textLength="124" lengthAdjust="spacingAndGlyphs" style="text-anchor:start">telemetry.enriched</text>
+<path d="M1260 214 V266" fill="none" stroke="#94a3b8" stroke-width="2" marker-end="url(#ar)"/>
+<path d="M1385 182 H1398 V380 H1367" fill="none" stroke="#94a3b8" stroke-width="2" marker-end="url(#ar)"/>
+<path d="M845 182 V182" fill="none" stroke="#94a3b8" stroke-width="2" marker-end="url(#ar)"/>
+<text x="725" y="154" class="lb">also to detector</text>
+<rect x="1030" y="232" width="140" height="70" rx="9" fill="#0f766e" stroke="#e2e8f0" stroke-opacity=".35"/>
+<text x="1100.0" y="254" class="bt">7  Split</text>
+<text x="1100.0" y="271" class="bs">critical / everything else</text>
+<text x="1100.0" y="295" class="bg">Condense prebuilt</text>
+<rect x="850" y="239" width="130" height="28" rx="14" fill="#0b1626" stroke="#60a5fa"/>
+<text x="863" y="258" class="pt" textLength="104" lengthAdjust="spacingAndGlyphs" style="text-anchor:start">incidents.critical</text>
+<rect x="850" y="269" width="130" height="28" rx="14" fill="#0b1626" stroke="#60a5fa"/>
+<text x="863" y="288" class="pt" textLength="104" lengthAdjust="spacingAndGlyphs" style="text-anchor:start">incidents.review</text>
+<path d="M1215 282 H1172" fill="none" stroke="#94a3b8" stroke-width="2" marker-end="url(#ar)"/>
+<path d="M1030 252 H982" fill="none" stroke="#94a3b8" stroke-width="2" marker-end="url(#ar)"/>
+<path d="M1030 282 H982" fill="none" stroke="#94a3b8" stroke-width="2" marker-end="url(#ar)"/>
+<rect x="1030" y="350" width="140" height="60" rx="9" fill="#0f766e" stroke="#e2e8f0" stroke-opacity=".35"/>
+<text x="1100.0" y="372" class="bt">6  Alerts utility</text>
+<text x="1100.0" y="389" class="bs">stillness 10 s</text>
+<text x="1100.0" y="403" class="bg">Condense prebuilt</text>
+<rect x="850" y="366" width="130" height="28" rx="14" fill="#0b1626" stroke="#60a5fa"/>
+<text x="863" y="385" class="pt" textLength="104" lengthAdjust="spacingAndGlyphs" style="text-anchor:start">alerts.stillness</text>
+<path d="M1215 380 H1172" fill="none" stroke="#94a3b8" stroke-width="2" marker-end="url(#ar)"/>
+<path d="M1030 380 H982" fill="none" stroke="#94a3b8" stroke-width="2" marker-end="url(#ar)"/>
+<rect x="1030" y="450" width="140" height="60" rx="9" fill="#0f766e" stroke="#e2e8f0" stroke-opacity=".35"/>
+<text x="1100.0" y="472" class="bt">ksqlDB</text>
+<text x="1100.0" y="489" class="bs">5 min hotspot windows</text>
+<text x="1100.0" y="503" class="bg">Condense prebuilt</text>
+<rect x="850" y="466" width="130" height="28" rx="14" fill="#0b1626" stroke="#60a5fa"/>
+<text x="863" y="485" class="pt"  style="text-anchor:start">hotspots</text>
+<path d="M1280 394 V480 H1172" fill="none" stroke="#94a3b8" stroke-width="2" marker-end="url(#ar)"/>
+<path d="M1030 480 H982" fill="none" stroke="#94a3b8" stroke-width="2" marker-end="url(#ar)"/>
+<rect x="545" y="270" width="160" height="120" rx="9" fill="#7c3aed" stroke="#e2e8f0" stroke-opacity=".35"/>
+<text x="625.0" y="296" class="bt">8  dispatcher</text>
+<text x="625.0" y="313" class="bs">nearest ambulance + hospital</text>
+<text x="625.0" y="327" class="bs">re-assign if stuck</text>
+<text x="625.0" y="341" class="bs">also reads telemetry.clean</text>
+<text x="625.0" y="383" class="bg">custom transform</text>
+<path d="M850 252 H730 V290 H707" fill="none" stroke="#94a3b8" stroke-width="2" marker-end="url(#ar)"/>
+<path d="M850 282 H760 V315 H707" fill="none" stroke="#94a3b8" stroke-width="2" marker-end="url(#ar)"/>
+<path d="M850 380 H730 V345 H707" fill="none" stroke="#94a3b8" stroke-width="2" marker-end="url(#ar)"/>
+<rect x="565" y="470" width="130" height="28" rx="14" fill="#0b1626" stroke="#60a5fa"/>
+<text x="578" y="489" class="pt" textLength="104" lengthAdjust="spacingAndGlyphs" style="text-anchor:start">dispatch.orders</text>
+<path d="M625 390 V468" fill="none" stroke="#94a3b8" stroke-width="2" marker-end="url(#ar)"/>
+<rect x="340" y="636" width="420" height="84" rx="9" fill="#475569" stroke="#e2e8f0" stroke-opacity=".35"/>
+<text x="550.0" y="662" class="bt">Dashboard backend</text>
+<text x="550.0" y="679" class="bs">FastAPI + WebSocket + SQLite history</text>
+<text x="550.0" y="693" class="bs">reads clean, enriched, incidents.*, dispatch.orders</text>
+<text x="550.0" y="713" class="bg">outside Condense</text>
+<path d="M630 498 V638" fill="none" stroke="#94a3b8" stroke-width="2" marker-end="url(#ar)"/>
+<path d="M850 252 H790" fill="none" stroke="#94a3b8" stroke-width="2" marker-end="url(#ar)"/>
+<circle cx="790" cy="252" r="3.5" fill="#94a3b8"/>
+<path d="M790 252 V675 H762" fill="none" stroke="#94a3b8" stroke-width="2" marker-end="url(#ar)"/>
+<path d="M340 702 H300 V216" fill="none" stroke="#94a3b8" stroke-width="2" stroke-dasharray="6 5" marker-end="url(#ar)"/>
+<rect x="20" y="640" width="250" height="70" rx="9" fill="#475569" stroke="#e2e8f0" stroke-opacity=".35"/>
+<text x="145.0" y="662" class="bt">Control room (browser)</text>
+<text x="145.0" y="679" class="bs">map, feed, KPIs, pre-alerts (WebSocket)</text>
+<text x="145.0" y="703" class="bg">outside Condense</text>
+<path d="M340 675 H272" fill="none" stroke="#94a3b8" stroke-width="2" marker-end="url(#ar)"/>
+<text x="308" y="520" class="lb">operator approve / dismiss</text><text x="308" y="536" class="lb">and SOS posts go to the webhook</text>
+<rect x="20" y="752" width="16" height="16" rx="4" fill="#0f766e"/><text x="44" y="765" class="su">Condense prebuilt (connector, transform, utility, KSQL)</text>
+<rect x="490" y="752" width="16" height="16" rx="4" fill="#7c3aed"/><text x="514" y="765" class="su">Our custom transform (Python, deployed as a Condense application)</text>
+<rect x="1020" y="752" width="16" height="16" rx="4" fill="#475569"/><text x="1044" y="765" class="su">Outside Condense</text>
+<rect x="1250" y="752" width="40" height="16" rx="8" fill="#0b1626" stroke="#60a5fa"/><text x="1298" y="765" class="su">Kafka topic</text>
+</svg>
