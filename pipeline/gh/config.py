@@ -50,18 +50,22 @@ def topic_list(*names):
 
 
 def kafka_conf(role):
-    proto = env("KAFKA_SECURITY_PROTOCOL", "SECURITY_PROTOCOL", default="PLAINTEXT").upper()
+    user = env("KAFKA_SASL_USERNAME", "KAFKA_USERNAME", "SASL_USERNAME", default="")
+    # Condense's in-cluster broker uses SCRAM over plain SASL, so a username alone implies SASL_PLAINTEXT.
+    proto = env("KAFKA_SECURITY_PROTOCOL", "SECURITY_PROTOCOL",
+                default="SASL_PLAINTEXT" if user else "PLAINTEXT").upper()
     conf = {
         "bootstrap.servers": env("KAFKA_BOOTSTRAP", "KAFKA_BOOTSTRAP_SERVERS", "BOOTSTRAP_SERVERS",
-                                 "KAFKA_BROKERS", default="localhost:19092"),
+                                 "KAFKA_BROKERS", "KAFKA_BOOTSTRAP_SERVER_URL", default="localhost:19092"),
         "security.protocol": proto,
         "client.id": f"gh-{role}",
         "reconnect.backoff.ms": 200,
         "reconnect.backoff.max.ms": 10000,
     }
     if proto != "PLAINTEXT":
-        conf["sasl.mechanisms"] = env("KAFKA_SASL_MECHANISM", "SASL_MECHANISM", default="SCRAM-SHA-512")
-        conf["sasl.username"] = env("KAFKA_SASL_USERNAME", "KAFKA_USERNAME", "SASL_USERNAME", default="")
+        conf["sasl.mechanisms"] = env("KAFKA_SASL_MECHANISM", "SASL_MECHANISM", "KAFKA_SCRAM_AUTH_MECHANISM",
+                                      default="SCRAM-SHA-512")
+        conf["sasl.username"] = user
         conf["sasl.password"] = env("KAFKA_SASL_PASSWORD", "KAFKA_PASSWORD", "SASL_PASSWORD", default="")
         ca = env("KAFKA_SSL_CA_LOCATION", "SSL_CA_LOCATION")
         if ca:
@@ -70,7 +74,7 @@ def kafka_conf(role):
 
 
 def group_id(role):
-    g = env("GROUP_ID", "KAFKA_GROUP_ID", "CONSUMER_GROUP")
+    g = env("GROUP_ID", "KAFKA_GROUP_ID", "KAFKA_CONSUMER_GROUP", "CONSUMER_GROUP")
     if g:
         return g
     p = prefix()

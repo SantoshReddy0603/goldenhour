@@ -12,12 +12,12 @@ upper and lower case, and a few aliases are accepted.
 | --- | --- | --- |
 | `ROLE` | role to run | required |
 | `TOPIC_PREFIX` | topic names are `${TOPIC_PREFIX}.telemetry.raw` ... | default `gh` |
-| `KAFKA_BOOTSTRAP` | broker address | aliases `KAFKA_BOOTSTRAP_SERVERS`, `BOOTSTRAP_SERVERS`. Organiser endpoint: `kafka-sandbox.condense.io` (add the port from the workspace page) |
-| `KAFKA_SECURITY_PROTOCOL` | `PLAINTEXT` (default) or `SASL_SSL` | PLAINTEXT sends no SASL settings |
+| `KAFKA_BOOTSTRAP` | broker address | aliases `KAFKA_BOOTSTRAP_SERVERS`, `BOOTSTRAP_SERVERS`, `KAFKA_BOOTSTRAP_SERVER_URL` (the name Condense's own connectors use). In-cluster default of Condense connectors: `my-cluster-kafka-bootstrap.kafka:9092` |
+| `KAFKA_SECURITY_PROTOCOL` | `PLAINTEXT`, `SASL_PLAINTEXT` or `SASL_SSL` | default `SASL_PLAINTEXT` when a username is set, else `PLAINTEXT` |
 | `KAFKA_SASL_MECHANISM` | default `SCRAM-SHA-512` | |
-| `KAFKA_SASL_USERNAME`, `KAFKA_SASL_PASSWORD` | credentials | set in the Condense secret store or your local `.env`, never in files |
+| `KAFKA_SASL_USERNAME`, `KAFKA_SASL_PASSWORD` | credentials | aliases `KAFKA_USERNAME`, `KAFKA_PASSWORD`; set in the Condense secret store or your local `.env`, never in files |
 | `KAFKA_SSL_CA_LOCATION` | optional CA file | |
-| `GROUP_ID` | consumer group | default `${TOPIC_PREFIX}-gh-${ROLE}` |
+| `GROUP_ID` | consumer group (alias `KAFKA_CONSUMER_GROUP`) | default `${TOPIC_PREFIX}-gh-${ROLE}` |
 | `INPUT_TOPICS`, `OUTPUT_TOPIC` | override topics | optional; Condense transforms usually set these from the pipeline wiring |
 | `DISPATCH_INPUT` | dispatcher only | `split` (default: reads `incidents.critical` and `incidents.review`) or `candidates` (reads `incidents.candidates` directly, no Split needed) |
 | `PORT` or `HEALTH_PORT` | optional health endpoint | `GET /` returns 200 while the loop runs; must match the port Condense exposes |
