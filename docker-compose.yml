@@ -1,0 +1,83 @@
+# Local stack: Redpanda + the four pipeline roles. Run scenarios with scripts/run_local.sh
+# or `docker compose --profile sim run --rm simulator --scenario s1`.
+x-role: &role
+  build: .
+  image: goldenhour-pipeline
+  restart: unless-stopped
+  depends_on:
+    topics:
+      condition: service_completed_successfully
+  environment: &env
+    TOPIC_PREFIX: ${TOPIC_PREFIX:-gh}
+    KAFKA_BOOTSTRAP: redpanda:9092
+    KAFKA_SECURITY_PROTOCOL: PLAINTEXT
+    PORT: "8000"
+
+services:
+  redpanda:
+    image: redpandadata/redpanda:v24.2.7
+    command:
+      - redpanda
+      - start
+      - --mode=dev-container
+      - --smp=1
+      - --memory=1G
+      - --kafka-addr=internal://0.0.0.0:9092,external://0.0.0.0:19092
+      - --advertise-kafka-addr=internal://redpanda:9092,external://localhost:19092
+    ports:
+      - "19092:19092"
+    healthcheck:
+      test: ["CMD-SHELL", "rpk cluster health | grep -q 'Healthy:.*true'"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  topics:
+    image: redpandadata/redpanda:v24.2.7
+    depends_on:
+      redpanda:
+        condition: service_healthy
+    restart: "no"
+    environment:
+      P: ${TOPIC_PREFIX:-gh}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        for t in telemetry.raw telemetry.clean geofence.events telemetry.enriched incidents.candidates \
+                 alerts.stillness incidents.critical incidents.review dispatch.orders hotspots; do
+          rpk -X brokers=redpanda:9092 topic create "$$P.$$t" -p 3 -r 1 || true
+        done
+
+  normalizer:
+    <<: *role
+    environment: {<<: *env, ROLE: normalizer}
+
+  detector:
+    <<: *role
+    environment: {<<: *env, ROLE: detector}
+
+  dispatcher:
+    <<: *role
+    # no Split transform locally, so read the detector's candidates directly
+    environment: {<<: *env, ROLE: dispatcher, DISPATCH_INPUT: candidates}
+
+  simulator:
+    <<: *role
+    profiles: ["sim"]
+    restart: "no"
+    environment: {<<: *env, ROLE: simulator}
+    command: ["python", "-m", "gh.main", "--scenario", "background"]
+
+  # Dashboard backend and static UI live in ./dashboard (built separately).
+  dashboard:
+    profiles: ["dashboard"]
+    build: {context: ., dockerfile: dashboard/Dockerfile}
+    environment:
+      TOPIC_PREFIX: ${TOPIC_PREFIX:-gh}
+      KAFKA_BOOTSTRAP: redpanda:9092
+      KAFKA_SECURITY_PROTOCOL: PLAINTEXT
+    ports:
+      - "${DASHBOARD_PORT:-8080}:8080"
+    depends_on:
+      topics:
+        condition: service_completed_successfully
