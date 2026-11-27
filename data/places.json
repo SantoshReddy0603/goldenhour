@@ -1,0 +1,203 @@
+{
+ "approximate": true,
+ "note": "Locations are approximate public coordinates for demo use only",
+ "hospitals": [
+  {
+   "id": "H01",
+   "name": "NIMHANS Trauma Centre (approx.)",
+   "lat": 12.943,
+   "lon": 77.5963,
+   "trauma": true
+  },
+  {
+   "id": "H02",
+   "name": "Bowring and Lady Curzon Hospital (approx.)",
+   "lat": 12.9847,
+   "lon": 77.6027,
+   "trauma": true
+  },
+  {
+   "id": "H03",
+   "name": "Victoria Hospital (approx.)",
+   "lat": 12.9634,
+   "lon": 77.5737,
+   "trauma": true
+  },
+  {
+   "id": "H04",
+   "name": "St. John's Medical College Hospital (approx.)",
+   "lat": 12.93,
+   "lon": 77.6199,
+   "trauma": true
+  },
+  {
+   "id": "H05",
+   "name": "Manipal Hospital Old Airport Road (approx.)",
+   "lat": 12.9582,
+   "lon": 77.6477,
+   "trauma": true
+  },
+  {
+   "id": "H06",
+   "name": "Narayana Health City, Bommasandra (approx.)",
+   "lat": 12.8071,
+   "lon": 77.6949,
+   "trauma": true
+  },
+  {
+   "id": "H07",
+   "name": "Columbia Asia Hospital Hebbal (approx.)",
+   "lat": 13.0396,
+   "lon": 77.5957,
+   "trauma": false
+  },
+  {
+   "id": "H08",
+   "name": "Sakra World Hospital (approx.)",
+   "lat": 12.937,
+   "lon": 77.683,
+   "trauma": true
+  },
+  {
+   "id": "H09",
+   "name": "Aster CMI Hospital Hebbal (approx.)",
+   "lat": 13.048,
+   "lon": 77.599,
+   "trauma": true
+  }
+ ],
+ "police": [
+  {
+   "id": "PCR-HSR-2",
+   "name": "HSR Layout",
+   "lat": 12.9116,
+   "lon": 77.6389
+  },
+  {
+   "id": "PCR-ECT-1",
+   "name": "Electronic City",
+   "lat": 12.8456,
+   "lon": 77.6603
+  },
+  {
+   "id": "PCR-HEB-1",
+   "name": "Hebbal",
+   "lat": 13.0358,
+   "lon": 77.597
+  },
+  {
+   "id": "PCR-YLK-1",
+   "name": "Yelahanka",
+   "lat": 13.1007,
+   "lon": 77.5963
+  },
+  {
+   "id": "PCR-WHT-1",
+   "name": "Whitefield",
+   "lat": 12.9698,
+   "lon": 77.75
+  },
+  {
+   "id": "PCR-YPR-1",
+   "name": "Yeshwanthpur",
+   "lat": 13.0285,
+   "lon": 77.5409
+  },
+  {
+   "id": "PCR-JAY-1",
+   "name": "Jayanagar",
+   "lat": 12.925,
+   "lon": 77.5938
+  },
+  {
+   "id": "PCR-IND-1",
+   "name": "Indiranagar",
+   "lat": 12.9784,
+   "lon": 77.6408
+  },
+  {
+   "id": "PCR-MAR-1",
+   "name": "Marathahalli",
+   "lat": 12.9569,
+   "lon": 77.6974
+  },
+  {
+   "id": "PCR-KNG-1",
+   "name": "Kengeri",
+   "lat": 12.9081,
+   "lon": 77.4826
+  }
+ ],
+ "ambulance_bases": [
+  {
+   "id": "AMB-108-01",
+   "name": "Victoria Hospital",
+   "lat": 12.9634,
+   "lon": 77.5737
+  },
+  {
+   "id": "AMB-108-02",
+   "name": "St. John's",
+   "lat": 12.93,
+   "lon": 77.6199
+  },
+  {
+   "id": "AMB-108-03",
+   "name": "Old Airport Road",
+   "lat": 12.9582,
+   "lon": 77.6477
+  },
+  {
+   "id": "AMB-108-04",
+   "name": "Hebbal",
+   "lat": 13.0358,
+   "lon": 77.597
+  },
+  {
+   "id": "AMB-108-05",
+   "name": "Bommasandra",
+   "lat": 12.8071,
+   "lon": 77.6949
+  },
+  {
+   "id": "AMB-108-06",
+   "name": "Jakkur",
+   "lat": 13.075,
+   "lon": 77.605
+  }
+ ],
+ "black_spots": [
+  {
+   "id": "NH44-07",
+   "lat": 12.8452,
+   "lon": 77.66045,
+   "radius_m": 250,
+   "route": "HOSUR",
+   "name": "Hosur Road, Bommasandra stretch"
+  },
+  {
+   "id": "NH44-02",
+   "lat": 13.1007,
+   "lon": 77.59641,
+   "radius_m": 250,
+   "route": "BELLARY",
+   "name": "Bellary Road, Hebbal-Yelahanka"
+  },
+  {
+   "id": "ORR-11",
+   "lat": 12.95683,
+   "lon": 77.69741,
+   "radius_m": 250,
+   "route": "500D",
+   "name": "Outer Ring Road, Marathahalli"
+  },
+  {
+   "id": "MYS-03",
+   "lat": 12.90808,
+   "lon": 77.4826,
+   "radius_m": 250,
+   "route": "201",
+   "name": "Mysore Road, Kengeri"
+  }
+ ]
+}
