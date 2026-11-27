@@ -1,0 +1,150 @@
+"""Kafka edge: one generic runner for every role.
+
+A processor exposes `inputs` (short topic names), `outputs` (short names) and
+`handle(short_topic, key, value, now_ms) -> [(short_topic, key, value)]`, plus an
+optional `tick(now_ms)` with the same return shape. All logic stays testable
+without Kafka; only this module touches confluent-kafka."""
+import json
+import logging
+import signal
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+from confluent_kafka import Consumer, KafkaException, Producer
+
+from . import config
+
+log = logging.getLogger("gh.kafka")
+stop = threading.Event()
+
+
+def install_signals():
+    for s in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(s, lambda *_: stop.set())
+
+
+def now_ms():
+    return int(time.time() * 1000)
+
+
+def make_producer(role):
+    conf = config.kafka_conf(role)
+    conf.update({"linger.ms": 5, "acks": "all", "enable.idempotence": True,
+                 "message.send.max.retries": 10, "retry.backoff.ms": 200})
+    return Producer(conf)
+
+
+def make_consumer(role, topics, group=None, reset="earliest"):
+    conf = config.kafka_conf(role)
+    conf.update({"group.id": group or config.group_id(role), "auto.offset.reset": reset,
+                 "enable.auto.commit": True, "auto.commit.interval.ms": 2000,
+                 "allow.auto.create.topics": False})
+    c = Consumer(conf)
+    c.subscribe(topics)
+    return c
+
+
+def send(producer, topic, key, value):
+    data = json.dumps(value, separators=(",", ":")).encode()
+    k = key.encode() if isinstance(key, str) else key
+    while True:
+        try:
+            producer.produce(topic, data, k, on_delivery=_delivered)
+            return
+        except BufferError:
+            producer.poll(0.2)
+
+
+def _delivered(err, msg):
+    if err:
+        log.error("delivery failed %s: %s", msg.topic(), err)
+
+
+class Health:
+    def __init__(self, port):
+        self.stats = {"in": 0, "out": 0, "errors": 0}
+        if not port:
+            return
+        stats = self.stats
+
+        class H(BaseHTTPRequestHandler):
+            def do_GET(self):
+                body = json.dumps({"ok": True, **stats}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *a):
+                pass
+
+        srv = HTTPServer(("0.0.0.0", int(port)), H)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        log.info("health endpoint on :%s", port)
+
+
+def run(role, proc, in_topics, out_topics):
+    """in_topics / out_topics: {short: full topic name}. Runs until SIGTERM."""
+    install_signals()
+    health = Health(config.env("PORT", "HEALTH_PORT"))
+    by_full = {v: k for k, v in in_topics.items()}
+    backoff = 1.0
+    while not stop.is_set():
+        consumer = producer = None
+        try:
+            producer = make_producer(role)
+            consumer = make_consumer(role, list(in_topics.values()))
+            log.info("%s running: in=%s out=%s", role, list(in_topics.values()), list(out_topics.values()))
+            backoff = 1.0
+            last_tick = 0
+            while not stop.is_set():
+                msgs = consumer.consume(num_messages=200, timeout=0.2)
+                now = now_ms()
+                outs = []
+                for m in msgs:
+                    if m.error():
+                        if m.error().code() in (-191, 3):  # partition eof / unknown topic yet
+                            continue
+                        raise KafkaException(m.error())
+                    health.stats["in"] += 1
+                    try:
+                        value = json.loads(m.value())
+                    except Exception:
+                        value = m.value().decode("utf-8", "replace") if m.value() else None
+                    key = m.key().decode("utf-8", "replace") if m.key() else None
+                    try:
+                        outs += proc.handle(by_full[m.topic()], key, value, now)
+                    except Exception:
+                        health.stats["errors"] += 1
+                        log.exception("handler error on %s", m.topic())
+                if now - last_tick >= 500 and hasattr(proc, "tick"):
+                    last_tick = now
+                    try:
+                        outs += proc.tick(now)
+                    except Exception:
+                        health.stats["errors"] += 1
+                        log.exception("tick error")
+                for short, key, value in outs:
+                    send(producer, out_topics[short], key, value)
+                    health.stats["out"] += 1
+                producer.poll(0)
+        except KafkaException as e:
+            log.error("kafka error: %s; retrying in %.0fs", e, backoff)
+        except Exception:
+            log.exception("unexpected error; retrying in %.0fs", backoff)
+        finally:
+            if producer:
+                try:
+                    producer.flush(5)
+                except Exception:
+                    pass
+            if consumer:
+                try:
+                    consumer.close()
+                except Exception:
+                    pass
+        if not stop.is_set():
+            stop.wait(backoff)
+            backoff = min(backoff * 2, 30.0)
+    log.info("%s stopped", role)
