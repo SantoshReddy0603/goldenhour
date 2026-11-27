@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GoldenHour SOS</title>
+<style>
+:root{--bg:#0a0e14;--panel:#111821;--line:#1e2a38;--text:#e8eef5;--mute:#8d9bad;--red:#ff4d4f;--green:#3ddc84}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;background:var(--bg);color:var(--text);font:16px/1.4 "Segoe UI",system-ui,sans-serif;display:flex;justify-content:center}
+main{width:100%;max-width:420px;padding:22px 18px;display:flex;flex-direction:column;gap:16px}
+h1{margin:0;font-size:22px}p{margin:0;color:var(--mute)}
+label{display:block;font-size:13px;color:var(--mute);text-transform:uppercase;letter-spacing:.7px;margin-bottom:5px}
+input{width:100%;font:600 20px ui-monospace,Consolas,monospace;text-transform:uppercase;padding:12px;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:var(--text)}
+#sos{width:230px;height:230px;border-radius:50%;margin:10px auto;border:8px solid #ffd0d1;background:var(--red);color:#fff;font:800 54px/1 inherit;font-family:inherit;letter-spacing:2px;cursor:pointer;box-shadow:0 0 40px rgba(255,77,79,.5)}
+#sos:active{transform:scale(.97)}#sos:disabled{opacity:.6}
+#loc{font-size:14px;color:var(--mute)}
+#out{min-height:60px;border-radius:8px;padding:12px;background:var(--panel);border:1px solid var(--line);font-size:15px}
+#out.ok{border-color:var(--green);color:var(--green)}#out.err{border-color:var(--red);color:var(--red)}
+small{color:var(--mute);text-align:center}
+</style>
+</head>
+<body>
+<main>
+  <h1>Passenger SOS</h1>
+  <p>Press the button if you or someone on this vehicle needs help. Your location is sent to the control room.</p>
+  <div><label for="reg">Vehicle registration</label><input id="reg" value="KA01F4521" maxlength="12" autocomplete="off"></div>
+  <button id="sos">SOS</button>
+  <div id="loc">Location: checking...</div>
+  <div id="out">Not sent yet.</div>
+  <small>Demo page. Alerts go to the simulated control room only.</small>
+</main>
+<script>
+// Default point is central Bengaluru, used when the browser gives no location.
+let pos = { lat: 12.9716, lon: 77.5946, real: false };
+const loc = document.getElementById("loc");
+const out = document.getElementById("out");
+if (navigator.geolocation) {
+  navigator.geolocation.getCurrentPosition(
+    (p) => {
+      pos = { lat: p.coords.latitude, lon: p.coords.longitude, real: true };
+      loc.textContent = `Location: ${pos.lat.toFixed(5)}, ${pos.lon.toFixed(5)}`;
+    },
+    () => (loc.textContent = `Location unavailable, using default point ${pos.lat}, ${pos.lon}`),
+    { enableHighAccuracy: true, timeout: 8000 }
+  );
+} else loc.textContent = "Location unavailable, using default point";
+
+document.getElementById("sos").onclick = async (e) => {
+  const reg = document.getElementById("reg").value.trim();
+  if (!reg) {
+    out.className = "err";
+    out.textContent = "Enter the vehicle registration first.";
+    return;
+  }
+  e.target.disabled = true;
+  try {
+    const r = await fetch("/api/sos", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ vehicle_reg: reg, lat: pos.lat, lon: pos.lon, note: pos.real ? "" : "default location" }),
+    });
+    if (!r.ok) throw new Error((await r.json()).detail || r.status);
+    const j = await r.json();
+    out.className = "ok";
+    out.textContent = `Alert sent for ${j.packet.vehicle_reg} via ${j.sent_to}. The control room has it.`;
+  } catch (err) {
+    out.className = "err";
+    out.textContent = `Could not send: ${err.message}. Call 112.`;
+  }
+  setTimeout(() => (e.target.disabled = false), 3000);
+};
+</script>
+</body>
+</html>

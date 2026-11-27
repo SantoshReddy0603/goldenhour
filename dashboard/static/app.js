@@ -1,0 +1,405 @@
+"use strict";
+const BASELINE_MIN = 30; // midpoint of the 25-35 min highway response estimate
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+const veh = new Map(); // id -> vehicle row
+const vMarkers = new Map();
+const incs = new Map();
+const first = new Map(); // incident id -> {ts, eta, rx} of the first dispatch order
+const reassign = new Map(); // incident id -> {ts, eta} of the order that replaced a stalled ambulance
+const briefs = {};
+const iMarkers = new Map();
+const lines = new Map();
+let places = { hospitals: [], black_spots: [] };
+let filtered = [];
+let knownCards = new Set();
+let lastFeed = "";
+
+/* ---------- map ---------- */
+const map = L.map("map", { zoomControl: true }).setView([12.92, 77.60], 12);
+L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+  maxZoom: 18,
+  attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+}).addTo(map);
+
+const SVG = {
+  bus: '<svg viewBox="0 0 24 24"><rect x="5" y="2" width="14" height="20" rx="3" fill="#3b82f6" stroke="#cfe3ff"/><rect x="7" y="4" width="10" height="5" fill="#dbeafe"/></svg>',
+  truck: '<svg viewBox="0 0 24 24"><rect x="6" y="1.5" width="12" height="7" rx="2" fill="#f59e0b" stroke="#fde68a"/><rect x="5" y="10" width="14" height="12" rx="1" fill="#b45309" stroke="#fde68a"/></svg>',
+  cab: '<svg viewBox="0 0 24 24"><rect x="7" y="3" width="10" height="18" rx="4" fill="#facc15" stroke="#fef9c3"/><rect x="9" y="8" width="6" height="5" fill="#a16207"/></svg>',
+  ambulance: '<svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="4" fill="#fff" stroke="#9aa5b1"/><path d="M10 6h4v4h4v4h-4v4h-4v-4H6v-4h4z" fill="#e11d2e"/></svg>',
+};
+
+function vehIcon(v) {
+  const amb = v.type === "ambulance";
+  const cls = ["veh", amb ? "amb" : "", v.busy ? "busy" : "", v.harsh ? "harsh" : ""].join(" ");
+  const rot = amb ? 0 : v.hdg || 0;
+  const ring = amb || v.harsh ? '<span class="ring"></span>' : "";
+  const sz = amb ? 34 : 26;
+  return L.divIcon({
+    className: cls,
+    iconSize: [sz, sz],
+    html: `${ring}<div style="transform:rotate(${rot}deg);width:100%;height:100%">${SVG[v.type] || SVG.cab}</div>`,
+  });
+}
+
+function drawPlaces() {
+  places.black_spots.forEach((b) => {
+    L.circle([b.lat, b.lon], { radius: b.radius_m, color: "#ff4d4f", weight: 1.5, dashArray: "6 5", fillColor: "#ff4d4f", fillOpacity: 0.12 })
+      .bindTooltip(`Black spot ${b.id}: ${b.name}`)
+      .addTo(map);
+  });
+  places.hospitals.forEach((h) => {
+    L.marker([h.lat, h.lon], {
+      icon: L.divIcon({ className: "", iconSize: [26, 26], html: `<div class="hosp ${h.trauma ? "" : "no"}">H</div>` }),
+    })
+      .bindTooltip(`${h.name}${h.trauma ? ", trauma" : ""}`)
+      .addTo(map);
+  });
+}
+
+function updateVehicle(v) {
+  veh.set(v.id, v);
+  const key = [v.type, v.busy, v.harsh, Math.round((v.hdg || 0) / 20)].join("|");
+  let m = vMarkers.get(v.id);
+  if (!m) {
+    m = L.marker([v.lat, v.lon], { icon: vehIcon(v), zIndexOffset: v.type === "ambulance" ? 800 : 0 }).bindTooltip(`${v.id} (${v.type})`);
+    m.addTo(map);
+    vMarkers.set(v.id, m);
+  } else {
+    m.setLatLng([v.lat, v.lon]);
+  }
+  if (m._key !== key) {
+    m.setIcon(vehIcon(v));
+    m._key = key;
+  }
+}
+
+function incIcon(i) {
+  return L.divIcon({ className: "", iconSize: [30, 30], html: `<div class="inc ${i.severity}"><i></i><em></em></div>` });
+}
+
+function drawIncidentMarker(i) {
+  let m = iMarkers.get(i.incident_id);
+  if (i.op === "dismissed") {
+    if (m) map.removeLayer(m), iMarkers.delete(i.incident_id);
+    return;
+  }
+  if (!m) {
+    m = L.marker([i.lat, i.lon], { icon: incIcon(i), zIndexOffset: 1000 });
+    m.addTo(map);
+    iMarkers.set(i.incident_id, m);
+  } else {
+    m.setIcon(incIcon(i));
+  }
+  m.bindTooltip(`${i.type} ${i.vehicle_id} ${Math.round(i.confidence * 100)}%`);
+}
+
+const ACTIVE = ["assigned", "enroute", "reassigned"];
+function etaLeft(id) {
+  const o = incs.get(id)?.order;
+  if (!o || o.eta_s == null) return 0;
+  const rx = o._rx || Date.now();
+  return Math.max(0, o.eta_s - (Date.now() - rx) / 1000);
+}
+const etaTxt = (s) => (s >= 60 ? `ETA ${Math.ceil(s / 60)} min` : `ETA ${Math.ceil(s)} s`);
+
+function drawLines() {
+  incs.forEach((i, id) => {
+    const o = i.order;
+    const live = o && ACTIVE.includes(o.status) && i.op !== "dismissed";
+    let l = lines.get(id);
+    if (!live) {
+      if (l) l.forEach((x) => map.removeLayer(x)), lines.delete(id);
+      return;
+    }
+    const a = veh.get(o.ambulance_id);
+    if (!a) return;
+    const eta = etaTxt(etaLeft(id));
+    if (!l) {
+      const route = L.polyline([], { color: "#22d3ee", weight: 3, dashArray: "8 6" }).addTo(map);
+      const hosp = o.hospital ? L.polyline([[i.lat, i.lon], [o.hospital.lat, o.hospital.lon]], { color: "#6b7a8c", weight: 2, dashArray: "2 6" }).addTo(map) : null;
+      l = [route, hosp].filter(Boolean);
+      lines.set(id, l);
+    }
+    l[0].setLatLngs([[a.lat, a.lon], [i.lat, i.lon]]);
+    l[0].unbindTooltip().bindTooltip(`${o.ambulance_id}  ${eta}`, { permanent: true, direction: "center", className: "eta" });
+  });
+}
+
+/* ---------- incidents ---------- */
+function noteOrder(i) {
+  const o = i.order;
+  if (!o) return;
+  if (o._rx === undefined) {
+    const prev = incs.get(i.incident_id)?.order;
+    o._rx = prev && prev.eta_s === o.eta_s && prev.status === o.status ? prev._rx : Date.now();
+  }
+  if (o.status === "reassigned") reassign.set(i.incident_id, { ts: o.dispatched_ts, eta: o.eta_s });
+  if (!first.has(i.incident_id) && o.status !== "callback") first.set(i.incident_id, { ts: o.dispatched_ts, eta: o.eta_s });
+}
+
+function upsertIncident(i) {
+  noteOrder(i);
+  incs.set(i.incident_id, i);
+  drawIncidentMarker(i);
+}
+
+const fmtDelta = (ms) => (ms < 1000 ? `+${Math.round(ms)} ms` : `+${(ms / 1000).toFixed(1)} s`);
+function timeline(i) {
+  const t = i.timeline || {};
+  const f = first.get(i.incident_id);
+  const impact = i.type === "panic" ? "press" : "impact";
+  const steps = [
+    { k: impact, ts: t.impact_ts },
+    { k: "detected", ts: t.detected_ts },
+    { k: "confirmed", ts: t.confirmed_ts },
+    { k: "dispatched", ts: f && f.ts },
+  ];
+  const done = steps.filter((s) => s.ts).sort((a, b) => a.ts - b.ts);
+  const rest = steps.filter((s) => !s.ts);
+  let prev = null;
+  return (
+    '<div class="tl">' +
+    done.concat(rest)
+      .map((s) => {
+        if (!s.ts) return `<div class="step"><span>${s.k}</span><b>-</b></div>`;
+        const d = prev === null ? "t0" : fmtDelta(s.ts - prev);
+        prev = s.ts;
+        return `<div class="step done"><span>${s.k}</span><b>${d}</b></div>`;
+      })
+      .join("") +
+    "</div>"
+  );
+}
+
+/* minutes saved vs the phone-call baseline: baseline minus (impact to dispatch + ambulance ETA at that dispatch);
+   after a reassignment the replacement order counts, so a stalled ambulance does not inflate the saving */
+function savedMin(i) {
+  const f = reassign.get(i.incident_id) || first.get(i.incident_id);
+  const imp = (i.timeline || {}).impact_ts;
+  if (!f || !f.ts || !imp) return 0;
+  return Math.max(0, BASELINE_MIN - ((f.ts - imp) / 1000 + (f.eta || 0)) / 60);
+}
+
+function statusLine(i) {
+  const o = i.order;
+  if (i.op === "dismissed") return '<div class="status mute">dismissed by operator</div>';
+  if (i.severity === "false_alarm") return '<div class="status mute">filtered: callback only</div>';
+  if (!o || o.status === "callback")
+    return i.severity === "review" ? '<div class="status">waiting for operator decision</div>' : '<div class="status mute">dispatching...</div>';
+  const h = o.hospital ? ` to ${esc(o.hospital.name)}` : "";
+  const prev = o.prev_ambulances || [];
+  const re = prev.length
+    ? `<div class="reassigned"><span class="tag">REASSIGNED (ambulance stalled)</span> ${esc(prev[prev.length - 1])} &rarr; <b>${esc(o.ambulance_id)}</b></div>`
+    : "";
+  const sv = savedMin(i);
+  const saved = sv > 0 ? `<div class="saved">Saves about ${Math.round(sv)} min vs a ${BASELINE_MIN} min phone-call response</div>` : "";
+  const pol = o.police_unit ? `, police ${esc(o.police_unit)}` : "";
+  const state = o.status === "arrived" ? "arrived on scene" : `<span class="etal" data-id="${esc(i.incident_id)}">${etaTxt(etaLeft(i.incident_id))}</span>`;
+  return `<div class="status"><b>${esc(o.ambulance_id)}</b>${h}${pol}, ${state}</div>${re}${saved}`;
+}
+
+function card(i) {
+  const approved = i.op === "approved" ? '<div class="status"><b>approved by operator</b></div>' : "";
+  const btn =
+    i.severity === "review" && !i.op
+      ? `<div class="actions"><button class="btn-ok" data-a="approve" data-id="${esc(i.incident_id)}">Approve dispatch</button><button class="btn-no" data-a="dismiss" data-id="${esc(i.incident_id)}">Dismiss</button></div>`
+      : "";
+  const sev = i.severity === "false_alarm" ? "false alarm" : i.severity;
+  const t = new Date((i.timeline || {}).detected_ts || Date.now()).toLocaleTimeString();
+  return `<div class="card ${i.severity} ${knownCards.has(i.incident_id) ? "" : "new"}" data-id="${esc(i.incident_id)}">
+    <div class="row"><span><span class="badge">${sev}</span> <span class="title">${esc(i.type)} ${esc(i.vehicle_id)}</span></span><span class="conf">${Math.round((i.confidence || 0) * 100)}%</span></div>
+    <div class="mute">${esc(i.vehicle_type)}${i.zone ? " in black spot " + esc(i.zone) : ""} at ${t}${i.occupants_est ? ", about " + i.occupants_est + " on board" : ""}</div>
+    <div class="why">${(i.reasons || []).map((r) => `<span>${esc(r)}</span>`).join("")}</div>
+    ${timeline(i)}${statusLine(i)}${approved}${btn}</div>`;
+}
+
+const detected = (i) => (i.timeline || {}).detected_ts || 0;
+function renderFeed() {
+  const list = [...incs.values()].sort((a, b) => detected(b) - detected(a));
+  let html = list.map(card).join("");
+  if (filtered.length)
+    html += filtered.map((f) => `<div class="filt">Ignored ${esc(f.vehicle_id)}: ${esc(f.text)}</div>`).join("");
+  const out = html || '<div class="empty">No incidents. Fleet is moving normally.</div>';
+  if (out !== lastFeed) $("feed").innerHTML = out;
+  lastFeed = out;
+  list.forEach((i) => knownCards.add(i.incident_id));
+}
+
+function renderBriefs() {
+  const list = [...incs.values()].filter((i) => i.order && i.order.status !== "callback" && briefs[i.incident_id]).sort((a, b) => detected(b) - detected(a));
+  $("briefs").innerHTML =
+    list
+      .map((i) => {
+        const o = i.order;
+        return `<div class="brief"><div class="row"><span class="hn">${esc(o.hospital ? o.hospital.name : "Hospital")}</span><span class="mute">${i.incident_id.split("-").slice(0, 2).join("-")}</span></div>
+        <pre>${esc(briefs[i.incident_id])}</pre><div class="mute">Notified: ${(o.notify || []).map(esc).join(", ")}</div></div>`;
+      })
+      .join("") || '<div class="empty">Briefs appear when an ambulance is dispatched.</div>';
+}
+
+/* ---------- KPIs ---------- */
+function renderKpis() {
+  const dayStart = new Date().setHours(0, 0, 0, 0);
+  let n = 0, fa = 0, saved = 0;
+  const secs = [];
+  incs.forEach((i) => {
+    if (detected(i) < dayStart) return;
+    if (i.severity === "false_alarm") fa++;
+    else n++;
+  });
+  first.forEach((f, id) => {
+    const i = incs.get(id);
+    const imp = i && (i.timeline || {}).impact_ts;
+    if (!imp || !f.ts) return;
+    const s = (f.ts - imp) / 1000;
+    secs.push(s);
+    saved += savedMin(i);
+  });
+  secs.sort((a, b) => a - b);
+  const med = secs.length ? (secs.length % 2 ? secs[(secs.length - 1) / 2] : (secs[secs.length / 2 - 1] + secs[secs.length / 2]) / 2) : null;
+  const ambs = [...veh.values()].filter((v) => v.type === "ambulance");
+  const busy = ambs.filter((v) => v.busy).length;
+  $("k-med").textContent = med === null ? "-" : med.toFixed(1) + " s";
+  $("k-inc").textContent = n;
+  $("k-fa").textContent = fa;
+  $("k-amb").textContent = ambs.length ? `${ambs.length - busy} / ${busy}` : "-";
+  $("k-saved").textContent = Math.round(saved) + " min";
+  $("k-veh").textContent = veh.size;
+}
+
+/* ---------- history ---------- */
+async function loadHistory() {
+  const rows = await (await fetch("/api/history?limit=100")).json();
+  const body = rows
+    .map((i) => {
+      const o = i.order;
+      const out = i.severity === "false_alarm" ? "callback" : o && o.ambulance_id ? o.ambulance_id : i.op || "-";
+      return `<tr><td>${new Date(detected(i)).toLocaleString()}</td><td>${esc(i.type)}</td><td>${esc(i.vehicle_id)}</td><td>${esc(i.severity)}</td><td>${esc(out)}</td></tr>`;
+    })
+    .join("");
+  $("hist").innerHTML = `<table class="hist"><tr><th>Time</th><th>Type</th><th>Vehicle</th><th>Severity</th><th>Outcome</th></tr>${body}</table>`;
+}
+
+$("t-live").onclick = () => tab(true);
+$("t-hist").onclick = () => tab(false);
+function tab(live) {
+  $("t-live").classList.toggle("on", live);
+  $("t-hist").classList.toggle("on", !live);
+  $("feed").hidden = !live;
+  $("hist").hidden = live;
+  if (!live) loadHistory();
+}
+
+$("feed").addEventListener("click", async (e) => {
+  const b = e.target.closest("button[data-a]");
+  if (b) {
+    e.stopPropagation();
+    await fetch("/api/operator", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: b.dataset.a, incident_id: b.dataset.id }) });
+    return;
+  }
+  const c = e.target.closest(".card");
+  const i = c && incs.get(c.dataset.id);
+  if (i) map.flyTo([i.lat, i.lon], 14, { duration: 0.8 });
+});
+
+/* ---------- demo scenarios ---------- */
+$("demo").addEventListener("click", async (e) => {
+  const b = e.target.closest("button[data-s]");
+  if (!b) return;
+  const r = await fetch("/api/scenario", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: b.dataset.s }) });
+  const j = await r.json().catch(() => ({}));
+  $("demo-msg").textContent = !r.ok ? j.detail || "failed" : j.mode === "live" ? `running (${j.seconds} s)` : "jumped in replay";
+  setTimeout(() => ($("demo-msg").textContent = ""), 6000);
+});
+
+/* ---------- offline scorecard (scripts/scorecard.py) ---------- */
+fetch("scorecard.json")
+  .then((r) => (r.ok ? r.json() : null))
+  .then((m) => {
+    if (!m) return;
+    $("score").textContent = `Offline test, ${m.events} real events vs simulator truth: precision ${m.precision.toFixed(2)}, recall ${m.recall.toFixed(2)}, false alarms suppressed ${Math.round(m.false_alarm_suppression * 100)}%, background incidents ${m.background_incidents}, pipeline compute p95 ${Math.round(m.compute_ms_p95)} ms`;
+  })
+  .catch(() => {});
+
+/* ---------- pipeline health ---------- */
+const STAGES = [
+  ["telemetry.raw", "HTTP Input"], ["telemetry.clean", "normalizer"], ["geofence.events", "Geofence"],
+  ["telemetry.enriched", "detector"], ["incidents.candidates", "detector"], ["alerts.stillness", "Alerts"],
+  ["incidents.critical", "Split"], ["incidents.review", "Split"], ["dispatch.orders", "dispatcher"], ["hotspots", "ksqlDB"],
+];
+$("health").innerHTML = STAGES.map(([t, who]) => `<div class="stage" id="h-${t}"><label>${t}</label><b>-</b><small>${who}</small></div>`).join("");
+function renderHealth(m) {
+  STAGES.forEach(([s]) => {
+    const st = m.stages[s];
+    if (!st) return;
+    const el = $("h-" + s);
+    const lag = st.lag_ms === null ? "" : st.lag_ms < 1000 ? ` ${Math.round(st.lag_ms)} ms` : ` ${(st.lag_ms / 1000).toFixed(1)} s`;
+    const seen = st.age_s === null ? "never" : st.age_s < 2 ? "live" : Math.round(st.age_s) + " s ago";
+    el.querySelector("b").textContent = `${st.rate}/s${lag}`;
+    el.classList.toggle("ok", st.age_s !== null && st.age_s < 5);
+    el.classList.toggle("idle", st.age_s !== null && st.age_s >= 5);
+    el.title = `${s}: rate over 10 s, median lag now minus event time. Last message: ${seen}`;
+  });
+}
+
+/* ---------- socket ---------- */
+let rafPending = false;
+function refresh() {
+  if (rafPending) return;
+  rafPending = true;
+  requestAnimationFrame(() => {
+    rafPending = false;
+    renderFeed();
+    renderBriefs();
+    renderKpis();
+    drawLines();
+  });
+}
+
+function connect() {
+  const ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws`);
+  ws.onmessage = (ev) => {
+    const m = JSON.parse(ev.data);
+    if (m.t === "snap") {
+      m.vehicles.forEach(updateVehicle);
+      incs.clear();
+      m.incidents.forEach(upsertIncident);
+      Object.assign(briefs, m.briefs);
+      filtered = m.filtered;
+      $("mode").textContent = m.mode;
+      $("demo-label").textContent = m.mode === "live" ? "Demo: run scenario" : "Demo: jump to scenario";
+      $("mode").className = "pill " + (m.mode === "live" ? "live" : "replay");
+    } else if (m.t === "veh") {
+      m.v.forEach(updateVehicle);
+    } else if (m.t === "inc") {
+      upsertIncident(m.inc);
+      if (m.brief) briefs[m.inc.incident_id] = m.brief;
+    } else if (m.t === "filt") {
+      filtered.unshift(m.ev);
+    } else if (m.t === "health") {
+      renderHealth(m);
+      if (m.kafka === "reconnecting") $("mode").textContent = "kafka reconnecting";
+    }
+    refresh();
+  };
+  ws.onclose = () => {
+    $("mode").textContent = "reconnecting";
+    setTimeout(connect, 2000);
+  };
+}
+
+setInterval(() => {
+  $("clock").textContent = new Date().toLocaleTimeString();
+  drawLines();
+  document.querySelectorAll(".etal").forEach((e) => (e.textContent = etaTxt(etaLeft(e.dataset.id))));
+}, 1000);
+
+fetch("places.json")
+  .then((r) => r.json())
+  .then((p) => {
+    places = p;
+    drawPlaces();
+  })
+  .finally(connect);

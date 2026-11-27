@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GoldenHour Control Room</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <div class="brand"><span class="logo">GH</span><div><b>GoldenHour</b><small>Crash and panic response, Bengaluru</small></div></div>
+  <div id="demo" data-tip="Demo control. Live: injects this scenario's packets into the pipeline (the same path the SOS page uses). Replay: jumps the replay to it.">
+    <span id="demo-label">Demo: run scenario</span>
+    <button data-s="s1">S1 night crash</button><button data-s="s2">S2 panic off route</button><button data-s="s3">S3 accidental press</button><button data-s="s4">S4 stuck ambulance</button><button data-s="s5">S5 pothole</button>
+    <small id="demo-msg"></small>
+  </div>
+  <div class="hdr-right">
+    <span id="mode" class="pill">connecting</span>
+    <a class="pill link" href="sos.html" target="_blank">Passenger SOS page</a>
+    <span id="clock">--:--:--</span>
+  </div>
+</header>
+
+<section id="kpis">
+  <div class="kpi" data-tip="Median time from impact (or panic press) to the ambulance dispatch order, over incidents dispatched in this view."><label>Impact to dispatch</label><b id="k-med">-</b><small>median seconds</small></div>
+  <div class="kpi" data-tip="Crashes, rollovers and panic alerts that were critical or sent to an operator since local midnight."><label>Incidents today</label><b id="k-inc">0</b><small>critical + review</small></div>
+  <div class="kpi" data-tip="Panic presses scored as accidental. The operator gets a callback task; no ambulance is sent."><label>False alarms filtered</label><b id="k-fa">0</b><small>callback only</small></div>
+  <div class="kpi" data-tip="Ambulances seen in telemetry. Busy means assigned to an incident and not yet arrived."><label>Ambulances</label><b id="k-amb">-</b><small>free / busy</small></div>
+  <div class="kpi" data-tip="Assumption: a phone-call response on Indian highways averages 25-35 minutes, so we use 30. Per dispatched incident: 30 min minus (our dispatch time + the ambulance ETA). Totals simulated incidents only; a model, not a measurement.">
+    <label>Minutes saved vs phone call</label><b id="k-saved">0</b><small>est., 30 min baseline</small></div>
+  <div class="kpi" data-tip="Vehicles reporting telemetry."><label>Vehicles tracked</label><b id="k-veh">0</b><small>buses, trucks, cabs, ambulances</small></div>
+</section>
+
+<main>
+  <div id="map"></div>
+  <aside>
+    <section class="panel" id="feedp">
+      <div class="ph"><b>Incident feed</b>
+        <span class="tabs"><button id="t-live" class="on">Live</button><button id="t-hist">History</button></span></div>
+      <div id="feed" class="scroll"></div>
+      <div id="hist" class="scroll" hidden></div>
+    </section>
+    <section class="panel" id="prep">
+      <div class="ph"><b>Hospital pre-alerts</b><small>sent on dispatch</small></div>
+      <div id="briefs" class="scroll"></div>
+    </section>
+  </aside>
+</main>
+
+<section id="health"></section>
+
+<footer><span>Simulated vehicles and incidents. Hospital locations approximate. Map data &copy; OpenStreetMap contributors (ODbL).</span><span id="score"></span></footer>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
