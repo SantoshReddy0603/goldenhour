@@ -1,0 +1,220 @@
+"""Incidents + ambulance telemetry -> dispatch.orders (gh.dispatch.v1)."""
+from . import config
+from .geo import haversine_m
+
+ROAD_FACTOR = 1.4
+AVG_KMPH = 35.0
+STUCK_MS = 60000
+STUCK_M = 50
+ARRIVE_M = 100
+RELEASE_MS = 120000
+CONFIRM_MS = 10000
+FRESH_MS = 30000
+MAX_AGE_MS = 600000
+RANK = {"false_alarm": 0, "review": 1, "critical": 2}
+INCIDENT_TOPICS = ("critical", "review", "candidates")
+
+
+class Dispatcher:
+    def __init__(self, places=None):
+        places = places if places is not None else config.load_json("places.json")
+        self.hospitals = [h for h in places["hospitals"] if h.get("trauma")]
+        self.police = places["police"]
+        self.t = 0                      # event time: newest telemetry timestamp seen
+        self.pos = {}                   # vehicle_id -> {lat, lon, speed, ts, still_since}
+        self.ambs = {}                  # ambulance_id -> {busy, incident, stuck_pos}
+        self.inc = {}                   # incident_id -> record
+
+    def handle(self, topic, key, value, now):
+        if not isinstance(value, dict):
+            return []
+        if topic == "clean":
+            if value.get("kind") == "operator":
+                return self.on_control(value, now)
+            self.on_telemetry(value)
+            return []
+        if topic in INCIDENT_TOPICS:
+            return self.on_incident(value, now)
+        if topic == "stillness":
+            return self.on_stillness(value, now)
+        return []
+
+    def on_telemetry(self, p):
+        vid, ts = p["vehicle_id"], p["ts"]
+        if p.get("late"):
+            return
+        self.t = max(self.t, ts)
+        speed = p.get("speed_kmph") or 0.0
+        cur = self.pos.get(vid)
+        still = (cur["still_since"] if cur and cur["still_since"] is not None else ts) if speed < 3 else None
+        self.pos[vid] = {"lat": p["lat"], "lon": p["lon"], "speed": speed, "ts": ts, "still_since": still}
+        if p.get("vehicle_type") == "ambulance":
+            self.ambs.setdefault(vid, {"busy": False, "incident": None, "stuck_pos": None})
+
+    def on_incident(self, inc, now):
+        iid = inc.get("incident_id")
+        sev = inc.get("severity")
+        if not iid or sev not in RANK:
+            return []
+        if now - (inc.get("timeline") or {}).get("detected_ts", now) > MAX_AGE_MS:
+            return []
+        rec = self.inc.get(iid)
+        if rec is not None and RANK[sev] <= RANK[rec["inc"]["severity"]]:
+            return []
+        if rec is None:
+            rec = self.inc[iid] = {"amb": None, "status": None, "confirmed_ts": None, "closed": False,
+                                   "hospital": None, "police": None, "attempts": 0}
+        rec["inc"] = inc
+        if sev == "critical":
+            return self._dispatch(iid, now, "nearest free ALS ambulance")
+        if sev == "false_alarm":
+            return self._callback(iid, now, "false alarm: operator calls the driver back")
+        return []
+
+    def on_stillness(self, m, now):
+        vid = m.get("vehicle_id") or m.get("vehicleId") or m.get("key") or (m.get("data") or {}).get("vehicle_id")
+        for iid, rec in self.inc.items():
+            if rec["inc"].get("vehicle_id") == vid and rec["confirmed_ts"] is None and not rec["closed"]:
+                return self._confirm(iid, now)
+        return []
+
+    def on_control(self, m, now):
+        iid, action = m.get("incident_id"), m.get("action")
+        rec = self.inc.get(iid)
+        if rec is None or rec["closed"]:
+            return []
+        if action == "approve" and rec["inc"]["severity"] != "critical":
+            rec["inc"] = dict(rec["inc"], severity="critical")
+            return self._dispatch(iid, now, "approved by operator")
+        if action == "dismiss":
+            rec["closed"] = True
+            outs = self._callback(iid, now, "dismissed by operator: callback to driver", force=True)
+            self._release(rec)
+            return outs
+        return []
+
+    def tick(self, now):
+        outs = []
+        for iid, rec in list(self.inc.items()):
+            if rec["closed"] or rec["inc"]["severity"] != "critical":
+                continue
+            if rec["amb"] is None:
+                outs += self._dispatch(iid, now, "nearest free ALS ambulance")
+                continue
+            outs += self._progress(iid, rec, now)
+            if rec["confirmed_ts"] is None and rec["inc"]["type"] in ("crash", "rollover"):
+                p = self.pos.get(rec["inc"]["vehicle_id"])
+                if p and p["still_since"] is not None and self.t - p["still_since"] >= CONFIRM_MS \
+                        and p["still_since"] >= rec["inc"]["timeline"]["impact_ts"]:
+                    outs += self._confirm(iid, now)
+        return outs
+
+    def _progress(self, iid, rec, now):
+        amb = self.pos.get(rec["amb"])
+        if amb is None:
+            return []
+        moved = haversine_m(amb["lat"], amb["lon"], *rec["assign_pos"])
+        to_scene = haversine_m(amb["lat"], amb["lon"], rec["inc"]["lat"], rec["inc"]["lon"])
+        if rec["status"] in ("assigned", "reassigned"):
+            if moved >= STUCK_M:
+                return self._emit(iid, "enroute", now, "ambulance moving")
+            if self.t - rec["assigned_t"] >= STUCK_MS:
+                old = rec["amb"]
+                self.ambs[old].update(busy=False, incident=None, stuck_pos=(amb["lat"], amb["lon"]))
+                rec["amb"] = None
+                return self._dispatch(iid, now, f"{old} did not move for 60 s, reassigned", old)
+        elif rec["status"] == "enroute" and to_scene <= ARRIVE_M:
+            rec["arrived_t"] = self.t
+            return self._emit(iid, "arrived", now, "ambulance at scene")
+        elif rec["status"] == "arrived" and self.t - rec["arrived_t"] >= RELEASE_MS:
+            self._release(rec)
+            rec["closed"] = True
+        return []
+
+    def _confirm(self, iid, now):
+        rec = self.inc[iid]
+        rec["confirmed_ts"] = now
+        if rec["amb"] is None:
+            return []
+        return self._emit(iid, rec["status"], now, "impact confirmed by stillness")
+
+    def _release(self, rec):
+        a = self.ambs.get(rec["amb"])
+        if a:
+            a.update(busy=False, incident=None)
+
+    def _dispatch(self, iid, now, reason, replaced=None):
+        rec = self.inc[iid]
+        inc = rec["inc"]
+        best = None
+        for aid, a in self.ambs.items():
+            p = self.pos.get(aid)
+            if a["busy"] or p is None or self.t - p["ts"] > FRESH_MS:
+                continue
+            if a["stuck_pos"] and haversine_m(p["lat"], p["lon"], *a["stuck_pos"]) < STUCK_M:
+                continue
+            d = haversine_m(p["lat"], p["lon"], inc["lat"], inc["lon"])
+            if best is None or d < best[0]:
+                best = (d, aid)
+        if best is None:
+            return []
+        aid = best[1]
+        self.ambs[aid].update(busy=True, incident=iid, stuck_pos=None)
+        p = self.pos[aid]
+        rec.update(amb=aid, assigned_t=self.t, assign_pos=(p["lat"], p["lon"]), attempts=rec["attempts"] + 1)
+        rec["hospital"] = rec["hospital"] or min(
+            self.hospitals, key=lambda h: haversine_m(inc["lat"], inc["lon"], h["lat"], h["lon"]))
+        rec["police"] = rec["police"] or min(
+            self.police, key=lambda h: haversine_m(inc["lat"], inc["lon"], h["lat"], h["lon"]))
+        return self._emit(iid, "reassigned" if replaced else "assigned", now, reason)
+
+    def _emit(self, iid, status, now, reason):
+        rec = self.inc[iid]
+        inc = rec["inc"]
+        rec["status"] = status
+        p = self.pos.get(rec["amb"]) or {"lat": inc["lat"], "lon": inc["lon"]}
+        km = haversine_m(p["lat"], p["lon"], inc["lat"], inc["lon"]) * ROAD_FACTOR / 1000
+        h = rec["hospital"]
+        return [("orders", iid, {
+            "schema": "gh.dispatch.v1",
+            "incident_id": iid,
+            "status": status,
+            "ambulance_id": rec["amb"],
+            "hospital": {"id": h["id"], "name": h["name"], "lat": h["lat"], "lon": h["lon"], "trauma": h["trauma"]},
+            "distance_km": round(km, 1),
+            "eta_s": int(km / AVG_KMPH * 3600),
+            "dispatched_ts": now,
+            "reason": reason,
+            "police_unit": rec["police"]["id"],
+            "notify": ["control_room", "hospital", "fleet_owner", "police"],
+            "vehicle_id": inc.get("vehicle_id"),
+            "type": inc.get("type"),
+            "lat": inc["lat"],
+            "lon": inc["lon"],
+            "confirmed_ts": rec["confirmed_ts"],
+        })]
+
+    def _callback(self, iid, now, reason, force=False):
+        rec = self.inc[iid]
+        if rec["status"] == "callback" and not force:
+            return []
+        rec["status"] = "callback"
+        inc = rec["inc"]
+        return [("orders", iid, {
+            "schema": "gh.dispatch.v1",
+            "incident_id": iid,
+            "status": "callback",
+            "ambulance_id": rec["amb"],
+            "hospital": None,
+            "distance_km": None,
+            "eta_s": None,
+            "dispatched_ts": now,
+            "reason": reason,
+            "police_unit": None,
+            "notify": ["control_room"],
+            "vehicle_id": inc.get("vehicle_id"),
+            "type": inc.get("type"),
+            "lat": inc["lat"],
+            "lon": inc["lon"],
+            "confirmed_ts": None,
+        })]
