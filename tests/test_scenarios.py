@@ -72,4 +72,5 @@ def test_scorecard_is_perfect():
     m, _ = scorecard(seeds=range(1, 4))
     assert m["precision"] == 1.0 and m["recall"] == 1.0 and m["false_alarm_suppression"] == 1.0
     assert m["background_incidents"] == 0 and m["pothole_incidents"] == 0
-    assert m["events"] == 9 and m["event_ms_p95"] < 1000
+    assert m["events"] == 9 and m["compute_ms_p95"] < 1000
+    assert m["packets"] > 1000 and m["incidents_total"] < m["packets"] / 100

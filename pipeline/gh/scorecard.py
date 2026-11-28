@@ -8,8 +8,8 @@ REAL = {v for v, k in TRUTH.items() if k in ("crash", "panic")}
 ACCIDENTAL = {v for v, k in TRUTH.items() if k == "accidental"}
 
 
-def score(incidents, orders):
-    """Counts and per-event latencies (ms) for one run."""
+def score(incidents, orders, packets=0):
+    """Counts and per-event latencies (ms) for one run. packets = clean telemetry packets the run produced."""
     first = {}
     for o in orders:
         if o["status"] == "assigned" and o["incident_id"] not in first:
@@ -20,6 +20,8 @@ def score(incidents, orders):
     lat = [first[i["incident_id"]]["dispatched_ts"] - i["timeline"]["impact_ts"]
            for i in raised if i["vehicle_id"] in REAL and i["incident_id"] in first]
     return {
+        "packets": packets,
+        "incidents_total": len(incidents),
         "raised": len(raised),
         "raised_true": sum(i["vehicle_id"] in REAL for i in raised),
         "real": len(REAL),
@@ -55,6 +57,8 @@ def summary(s, compute_ms=()):
         "background_incidents": s["background_incidents"],
         "pothole_incidents": s["pothole_incidents"],
         "events": s["real"],
+        "packets": s["packets"],
+        "incidents_total": s["incidents_total"],
         "event_ms_p50": statistics.median(s["lat_ms"]) if s["lat_ms"] else None,
         "event_ms_p95": pct(s["lat_ms"], 0.95),
         "compute_ms_p50": statistics.median(compute_ms) if compute_ms else None,
@@ -66,6 +70,7 @@ def render(m, runs=1):
     f = lambda x: "-" if x is None else f"{x:.1f}"
     return "\n".join([
         f"Scorecard ({runs} seeds, {m['events']} real events, ground truth = simulator, background traffic on)",
+        f"  raw packets -> incidents    {m['packets']} -> {m['incidents_total']}  (1 incident per {m['packets'] // max(1, m['incidents_total'])} packets)",
         f"  incident precision          {m['precision']:.3f}",
         f"  incident recall             {m['recall']:.3f}",
         f"  false-alarm suppression     {m['false_alarm_suppression']:.3f}  (accidental panics sent to callback, no ambulance)",

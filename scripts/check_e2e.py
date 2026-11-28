@@ -1,6 +1,9 @@
 """Read the output topics after a run, check each scenario outcome and print latencies.
 
-usage: python scripts/check_e2e.py [--bootstrap localhost:19092] [--prefix gh]
+usage: python scripts/check_e2e.py [--bootstrap localhost:19092] [--prefix gh] [--window 900]
+Connection and SASL settings come from the same env variables as the pipeline (KAFKA_BOOTSTRAP,
+KAFKA_SECURITY_PROTOCOL, KAFKA_SASL_*); --bootstrap overrides the broker. Only messages from the last
+--window seconds are read, so older runs on the same topics are not counted.
 Exit code 1 if any scenario has the wrong outcome."""
 import argparse
 import json
@@ -8,18 +11,24 @@ import sys
 import time
 from pathlib import Path
 
-from confluent_kafka import Consumer
+from confluent_kafka import Consumer, TopicPartition
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "pipeline"))
+from gh import config  # noqa: E402
 from gh.scorecard import render, score, summary  # noqa: E402
 
 S = {"s1": "KA51D8812", "s2": "KA01F4521", "s3": "KA57F3390", "s4": "KA01G7745", "s5": "KA03AB1290"}
 
 
-def read(bootstrap, topic, idle=4.0):
-    c = Consumer({"bootstrap.servers": bootstrap, "group.id": f"check-{time.time()}",
-                  "auto.offset.reset": "earliest", "enable.auto.commit": False})
-    c.subscribe([topic])
+def read(bootstrap, topic, window, idle=4.0):
+    conf = config.kafka_conf("check")
+    if bootstrap:
+        conf["bootstrap.servers"] = bootstrap
+    conf.update({"group.id": f"check-{time.time()}", "enable.auto.commit": False})
+    c = Consumer(conf)
+    since = int((time.time() - window) * 1000)
+    parts = c.list_topics(topic, timeout=10).topics[topic].partitions
+    c.assign(c.offsets_for_times([TopicPartition(topic, p, since) for p in parts], 10))
     out, last = [], time.time()
     while time.time() - last < idle:
         m = c.poll(0.5)
@@ -33,13 +42,14 @@ def read(bootstrap, topic, idle=4.0):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--bootstrap", default="localhost:19092")
+    ap.add_argument("--bootstrap")
     ap.add_argument("--prefix", default="gh")
+    ap.add_argument("--window", type=int, default=900, help="only read messages from the last N seconds")
     a = ap.parse_args()
     t = lambda n: f"{a.prefix}.{n}"
-    inc = read(a.bootstrap, t("incidents.candidates"))
-    orders = read(a.bootstrap, t("dispatch.orders"))
-    enriched = read(a.bootstrap, t("telemetry.enriched"))
+    inc = read(a.bootstrap, t("incidents.candidates"), a.window)
+    orders = read(a.bootstrap, t("dispatch.orders"), a.window)
+    enriched = read(a.bootstrap, t("telemetry.enriched"), a.window)
     by_inc = {}
     for o in orders:
         by_inc.setdefault(o["incident_id"], []).append(o)

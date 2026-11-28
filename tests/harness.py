@@ -61,6 +61,6 @@ def run(scenarios, seconds, offsets=None, mode="split", background=True, control
 def scorecard(seeds=range(1, 6), seconds=200):
     """All five scenarios over background traffic, once per seed; returns (summary, text)."""
     runs = [run(["all"], seconds, seed=sd) for sd in seeds]
-    total = merge([score(r.incidents, r.orders) for r in runs])
+    total = merge([score(r.incidents, r.orders, len(r.clean)) for r in runs])
     m = summary(total, [x for r in runs for x in r.compute_ms])
     return m, render(m, len(runs))
