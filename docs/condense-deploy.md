@@ -46,9 +46,9 @@ Only the 10 contract topics are used. Bad packets are logged and counted, not fo
 ## Deploy each role as a custom transform
 
 1. Push the repo, point Condense at the root `Dockerfile`.
-2. Create three custom transforms from the same image with `ROLE=normalizer`, `detector`, `dispatcher`. Set the ENV above.
+2. Create four custom transforms from the same image with `ROLE=simulator` (input), `normalizer`, `detector`, `dispatcher` (`DISPATCH_INPUT=candidates`). Set the ENV above.
    Wire inputs and outputs to the topics in the table; the health `PORT` is optional.
-3. Create the simulator the same way with `ROLE=simulator`, or run it from a laptop: `python -m gh.main --scenario all --sink http --url $CONDENSE_WEBHOOK_URL`.
+3. The simulator can also run from a laptop: `python -m gh.main --scenario all` with the Kafka ENV set, or `--sink http --url $CONDENSE_WEBHOOK_URL` for a webhook.
 
 ## Condense workspace status (28 Nov)
 
@@ -56,16 +56,21 @@ The workspace catalog (free plan, v3.0.0) lists only Scania, NATS and Data Simul
 HTTP Input, Geofence, Alerts, Split and KSQL are not available there. The deployed pipeline therefore uses the same image for every stage:
 `gh-normalizer`, `gh-detector` and `gh-dispatcher` run (screenshot: `docs/screenshots/condense_pipeline_running.jpg`), the dispatcher is set to
 `DISPATCH_INPUT=candidates` (no Split) and confirms stillness itself, and input comes from a fourth node cloned from `gh-normalizer` with
-`ROLE=simulator`, `SIM_SCENARIO=<s1..s5|all>`, writing straight to `wake-up-neo_.telemetry.raw`. Needs the image version that includes the `SIM_*` variables.
+`ROLE=simulator`, `SIM_SCENARIO=<s1..s5|all>`, writing straight to `wake-up-neo_.telemetry.raw`. Image version 1.0.4.
 
-## Prebuilt connectors and utilities (when available in a workspace)
+## Optional prebuilt stages (not available in this workspace)
 
-- **HTTP Input connector**: webhook that writes to `telemetry.raw`. Used by the simulator (`--sink http`), the SOS page and operator actions.
-- **Geofence utility**: input `telemetry.clean`, output `geofence.events`; zones are the black spots and hospital areas in `data/places.json`.
-- **Alerts utility**: rule `impact_recent == true AND speed_kmph < 3` held 10 s, grouped by `vehicle_id`, input `telemetry.enriched`, output `alerts.stillness`.
-- **Split utility**: input `incidents.candidates`; rule 1 `severity == "critical"` to `incidents.critical`, everything else to `incidents.review`.
-- **KSQL**: `ksql/hotspots.sql` reads `telemetry.enriched` and writes `hotspots` (5 minute tumbling count of harsh events per geohash-6 cell). Replace `PREFIX` with the team prefix.
-- **Outputs**: `dispatch.orders`, `incidents.critical`, `incidents.review`, `hotspots` feed the dashboard.
+Not deployed. The contract in `docs/event-schemas.md` lists them, and the code reads their topics if a workspace has them:
+HTTP Input webhook (writes `telemetry.raw`), Geofence (`geofence.events`), Alerts (`alerts.stillness`), Split (`incidents.critical`, `incidents.review`)
+and KSQL (`ksql/hotspots.sql`, writes `hotspots`; replace `PREFIX` with the team prefix).
+
+## Condense end-to-end results
+
+Pending, not measured yet. To fill in after a run on Condense: offsets on `incidents.candidates` and `dispatch.orders` per scenario and impact to dispatch latency.
+
+| Scenario | dispatch.orders | impact -> dispatched |
+| --- | --- | --- |
+| s1..s5 | pending | pending |
 
 ## Local run and measured latency
 
@@ -87,4 +92,4 @@ Measured on the local stack at `--speed 1` (impact time is the simulated crash p
 | s4 bus crash, ambulance stuck | assigned, reassigned | 189 ms | 101 ms | 290 ms |
 | s5 pothole | no incident | - | - | - |
 
-Condense latencies will be higher (network hops through Split and Alerts); record them here after the first deploy.
+Condense latencies will include broker and network hops between the four nodes; record them in the table above after the first run.

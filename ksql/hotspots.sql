@@ -1,4 +1,4 @@
--- Paste into Condense KSQL. Replace PREFIX with the team topic prefix (e.g. byte-runners).
+-- Optional, not deployed on Condense (needs a KSQL node). Replace PREFIX with the team topic prefix (e.g. wake-up-neo_).
 -- Stream over the enriched telemetry topic.
 CREATE STREAM IF NOT EXISTS enriched (
   vehicle_id VARCHAR,

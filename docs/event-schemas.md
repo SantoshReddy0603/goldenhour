@@ -1,28 +1,39 @@
 # GoldenHour event contract
 
-All topics start with the team prefix `${P}` (set in `.env` as `TOPIC_PREFIX`, e.g. `byte-runners`).
-HARD LIMIT: organisers allow at most 10 Kafka topics per team. Exactly these 10 exist:
+All topics start with the team prefix `${P}` (set in `.env` as `TOPIC_PREFIX`, e.g. `wake-up-neo_`, giving `wake-up-neo_.telemetry.raw`).
+HARD LIMIT: organisers allow at most 10 Kafka topics per team. The contract defines exactly these 10:
 `telemetry.raw`, `telemetry.clean`, `geofence.events`, `telemetry.enriched`, `incidents.candidates`, `alerts.stillness`,
-`incidents.critical`, `incidents.review`, `dispatch.orders`, `hotspots` (ksqlDB table). No DLQ topic, no control topic.
+`incidents.critical`, `incidents.review`, `dispatch.orders`, `hotspots`. No DLQ topic, no control topic.
 All messages are JSON, UTF-8. Times are epoch milliseconds. Message key = `vehicle_id` (or `incident_id` for incident topics).
 
-## Pipeline
+## Deployed on Condense
 
-| # | Stage | Kind on Condense | Reads | Writes |
-|---|---|---|---|---|
-| 1 | HTTP Input (Webhook) | prebuilt connector | POSTs from vehicle simulator and SOS page | `${P}.telemetry.raw` |
-| 2 | Data Simulator (Telematics) | prebuilt connector | built in | `${P}.telemetry.raw` |
-| 3 | `normalizer` | custom transform | `telemetry.raw` | `telemetry.clean` |
-| 4 | Geofence | prebuilt transform | `telemetry.clean` | `geofence.events` |
-| 5 | `detector` | custom transform | `telemetry.clean`, `geofence.events` | `telemetry.enriched`, `incidents.candidates` |
-| 6 | Alerts utility | prebuilt utility | `telemetry.enriched` | `alerts.stillness` |
-| 7 | Split utility | prebuilt utility | `incidents.candidates` | `incidents.critical` (severity=critical), `incidents.review` (everything else: review + false_alarm) |
-| 8 | `dispatcher` | custom transform | `incidents.critical`, `incidents.review`, `alerts.stillness`, `telemetry.clean` | `dispatch.orders` |
-| - | ksqlDB | Condense KSQL | `telemetry.enriched` | `hotspots` table |
-| - | Dashboard backend | outside Condense | output topics | operator actions POSTed to the HTTP input -> `telemetry.raw` |
+Four custom Transform nodes built from one image (`ROLE` picks the stage). The workspace catalog has no prebuilt HTTP Input, Geofence, Alerts, Split or ksqlDB nodes.
 
-Prebuilt stages (2, 4, 6, 7) add value but the demo must not break if their output format differs from what we expect:
-the dispatcher also accepts critical incidents straight from `incidents.candidates` when Split is not deployed (env `DISPATCH_INPUT`).
+| # | Node | Reads | Writes |
+|---|---|---|---|
+| 1 | `gh-simulator` (`ROLE=simulator`, input) | `dispatch.orders` | `${P}.telemetry.raw` |
+| 2 | `gh-normalizer` | `telemetry.raw` | `telemetry.clean` |
+| 3 | `gh-detector` | `telemetry.clean` | `telemetry.enriched`, `incidents.candidates` |
+| 4 | `gh-dispatcher` (`DISPATCH_INPUT=candidates`) | `telemetry.clean`, `incidents.candidates` | `dispatch.orders` |
+| - | Dashboard backend (outside Condense) | output topics | operator actions and SOS posts go to `telemetry.raw` |
+
+Used on Condense: `telemetry.raw`, `telemetry.clean`, `telemetry.enriched`, `incidents.candidates`, `dispatch.orders`.
+Zone matching (black spots, hospital areas from `data/places.json`) is done inside the detector. The dispatcher confirms stillness
+itself from `telemetry.clean` (speed < 3 km/h for 10 s after impact).
+
+## Optional stages (not deployed on Condense)
+
+These topics and stages are in the contract for workspaces that have the matching prebuilt nodes. The code accepts their output
+(detector reads `geofence.events` when `GEOFENCE_ENABLED=1`; dispatcher reads `alerts.stillness`, `incidents.critical`, `incidents.review`
+when `DISPATCH_INPUT=split`), but nothing writes them on Condense.
+
+| Stage | Reads | Writes |
+|---|---|---|
+| Geofence | `telemetry.clean` | `geofence.events` |
+| Alerts (stillness) | `telemetry.enriched` | `alerts.stillness` |
+| Split | `incidents.candidates` | `incidents.critical` (severity=critical), `incidents.review` (review and false_alarm) |
+| ksqlDB (`ksql/hotspots.sql`) | `telemetry.enriched` | `hotspots` |
 
 ## 1. Raw packet (`telemetry.raw`), AIS-140 flavoured, from the vehicle simulator
 
@@ -34,7 +45,7 @@ the dispatcher also accepts critical incidents straight from `incidents.candidat
 ```
 `packet_type`: NR normal, EA emergency (panic), HA harsh accel, HB harsh brake, RT rash turn, TA tamper, IN ignition on, IF ignition off.
 SOS page posts `{"src":"sos-app","vehicle_reg":...,"lat":...,"lon":...,"device_ts":...,"note":"..."}`.
-Condense Data Simulator (telematics profile) packets are also accepted; the normalizer maps their fields (verify real field names on first run).
+Packets in a Condense Data Simulator telematics shape are also accepted; the normalizer maps their fields (best guess, not used in the deployed pipeline).
 
 ## 2. Canonical packet (`telemetry.clean`)
 
@@ -68,9 +79,9 @@ Single g-spike while speed holds = pothole, `harsh:"impact"` only, no incident.
 Panic triage score from: stopped vs moving normally, off-route distance, unscheduled stop, night hours, repeated presses
 within 60 s, held press, tamper/main-power cut. score >= 0.7 critical, 0.4-0.7 review, < 0.4 false_alarm (operator callback only).
 
-## 5. Stillness alert (`alerts.stillness`), from the Alerts utility
+## 5. Stillness alert (`alerts.stillness`), optional
 Rule: `impact_recent == true AND speed_kmph < 3` holds 10 s, group by `vehicle_id`. Used by the dispatcher to upgrade
-confidence and stamp `timeline.confirmed_ts`. Record the real output format here after first deploy.
+confidence and stamp `timeline.confirmed_ts`. Not written on Condense: the dispatcher applies the same rule itself.
 
 ## 6. Dispatch order (`dispatch.orders`)
 
@@ -83,13 +94,13 @@ confidence and stamp `timeline.confirmed_ts`. Record the real output format here
 Extra optional fields the dispatcher adds: `vehicle_id`, `type`, `lat`, `lon` (incident), `confirmed_ts` (stillness confirmation,
 null until then; a later order with the same status carries it, so `dispatched_ts` is non-decreasing per incident),
 `police` inside `notify` when a police unit is sent. Raw/clean packets may carry `sim_hour` (simulation only, drives the night rule).
-`status`: assigned | enroute | reassigned | arrived | callback (false alarm: operator calls driver, no ambulance).
+`status`: assigned | enroute | reassigned | arrived | callback (false alarm: operator calls driver, no ambulance) | no_unit (critical incident, no free ambulance yet; `ambulance_id`, `distance_km` and `eta_s` are null, sent once and a normal order follows when a unit frees up) | closed (ambulance was enroute for 10 min without reaching the scene; the unit is released and the incident closed).
 The dispatcher reads `incidents.review` only to emit `callback` for false_alarm and to act on operator approve/dismiss.
 Re-assign when the assigned ambulance moves < 50 m in 60 s after assignment.
 Ambulances are vehicles with `vehicle_type:"ambulance"` in `telemetry.clean`; busy ones carry `"busy":true` in dispatcher state.
 
 ## 7. Operator control, from the dashboard (no own topic)
-Dashboard POSTs to the HTTP input webhook (or produces to `telemetry.raw` locally). Normalizer passes it unchanged to `telemetry.clean`
+Dashboard produces to `telemetry.raw` (or POSTs to a webhook when `CONDENSE_WEBHOOK_URL` is set). Normalizer passes it unchanged to `telemetry.clean`
 (it is not a vehicle packet; detector ignores it). Dispatcher picks it from `telemetry.clean`.
 
 ```json
@@ -97,7 +108,7 @@ Dashboard POSTs to the HTTP input webhook (or produces to `telemetry.raw` locall
 ```
 `approve` on a review incident makes the dispatcher treat it as critical.
 
-## 8. Hotspots (ksqlDB)
+## 8. Hotspots (ksqlDB, optional, not deployed on Condense)
 Tumbling 5 min window over `telemetry.enriched` where `harsh` is not null, grouped by `cell`: count, last lat/lon.
 
 ## Demo scenarios (simulator `--scenario`)

@@ -21,31 +21,39 @@ Real-time crash and panic response for Bengaluru buses, trucks and cabs: detect 
 
 ## How we use Condense
 
-| Stage | Condense feature | Ours or prebuilt |
-|---|---|---|
-| HTTP Input | Webhook connector for simulator, SOS and operator posts | prebuilt |
-| Data Simulator | Telematics profile feeds `telemetry.raw` | prebuilt |
-| normalizer | Validate, dedupe, map to canonical schema | custom transform |
-| Geofence | Black spots and hospital zones | prebuilt |
-| detector | Crash, rollover, panic triage | custom transform |
-| Alerts | Stillness 10 s after impact | prebuilt utility |
-| Split | critical vs everything else | prebuilt utility |
-| dispatcher | Ambulance and hospital choice, re-assign | custom transform |
-| ksqlDB | Harsh-event hotspots per 5 min window | prebuilt KSQL |
+The pipeline runs on Condense (workspace "wake up neo") as four custom Transform nodes built from one image (`pipeline/`, `ROLE` env picks the stage). The workspace catalog has no prebuilt HTTP Input, Geofence, Alerts, Split or ksqlDB nodes, so every stage is our code.
 
-Exactly 10 topics, all prefixed with the team prefix: `telemetry.raw`, `telemetry.clean`, `geofence.events`, `telemetry.enriched`, `incidents.candidates`, `alerts.stillness`, `incidents.critical`, `incidents.review`, `dispatch.orders`, `hotspots`. Schemas: [docs/event-schemas.md](docs/event-schemas.md).
+| Node | `ROLE` | Reads | Writes |
+|---|---|---|---|
+| `gh-simulator` (input) | simulator | `dispatch.orders` (ambulances move after an order) | `telemetry.raw` |
+| `gh-normalizer` | normalizer | `telemetry.raw` | `telemetry.clean` |
+| `gh-detector` | detector | `telemetry.clean` | `telemetry.enriched`, `incidents.candidates` |
+| `gh-dispatcher` | dispatcher (`DISPATCH_INPUT=candidates`) | `telemetry.clean`, `incidents.candidates` | `dispatch.orders` |
+
+Zone checks (black spots, hospital areas) and the stillness check run inside the detector and dispatcher, not in separate nodes. Five topics carry the flow on Condense: `telemetry.raw`, `telemetry.clean`, `telemetry.enriched`, `incidents.candidates`, `dispatch.orders`. The contract defines 10 topics in total (the limit); `geofence.events`, `alerts.stillness`, `incidents.critical`, `incidents.review` and `hotspots` are optional inputs for prebuilt nodes and are not written on Condense. Topic names are `<prefix>.<topic>`, for example `wake-up-neo_.telemetry.raw`. Schemas: [docs/event-schemas.md](docs/event-schemas.md).
+
+## Where to look, by judging criterion
+
+| Criterion | Evidence |
+|---|---|
+| Use of Condense (30) | Four custom Transform nodes on one image, topic table above, [docs/condense-deploy.md](docs/condense-deploy.md), screenshot `docs/screenshots/condense_pipeline_running.jpg` |
+| Mobility impact (25) | Problem figures above, minutes-saved card on the dashboard, [docs/writeup.md](docs/writeup.md) |
+| Technical completeness (20) | Tests in `tests/`, offline scorecard (`python scripts/scorecard.py`), local compose, retry and reconnect in every Kafka client |
+| Innovation (15) | False-alarm triage of panic presses, stuck-ambulance re-assignment, hospital pre-alert |
+| Presentation (10) | Replay dashboard, demo buttons, [docs/video-script.md](docs/video-script.md) |
 
 ## Repo layout
 
 - `pipeline/` simulator and Kafka transforms (one image, `ROLE` env)
 - `dashboard/` FastAPI + WebSocket backend, static Leaflet frontend, `static/sos.html` passenger page
 - `dashboard/replay/sample.jsonl` recorded messages for all scenarios (no Kafka needed)
+- `ksql/` optional hotspots query, not deployed on Condense
 - `docs/` contract, architecture, write-up, declarations, video script, screenshots
 - `docker-compose.yml` local Redpanda plus all roles
 
 ## Setup
 
-Local, no Condense (Docker): `scripts/run_local.sh all` starts Redpanda, creates the topics, runs normalizer, detector and dispatcher, then plays all five scenarios. For the dashboard on live topics: `docker compose --profile dashboard up -d dashboard`, then open http://localhost:8080. Check the run with `python scripts/check_e2e.py --prefix <TOPIC_PREFIX>`.
+Local, no Condense (Docker): `scripts/run_local.sh all` starts Redpanda, creates the topics, runs normalizer, detector and dispatcher, then plays all five scenarios. For the dashboard on live topics: `docker compose --profile dashboard up -d dashboard`, then open http://localhost:8080. The passenger SOS page is http://localhost:8080/sos.html. Check the run with `python scripts/check_e2e.py --prefix <TOPIC_PREFIX>`.
 
 Dashboard alone with recorded data:
 ```
@@ -60,10 +68,10 @@ On Condense: see [docs/condense-deploy.md](docs/condense-deploy.md).
 |---|---|
 | `TOPIC_PREFIX` | Team prefix for every topic and consumer group |
 | `KAFKA_BOOTSTRAP` | Broker address |
-| `KAFKA_SECURITY_PROTOCOL` | `SASL_SSL` on Condense, `PLAINTEXT` locally |
+| `KAFKA_SECURITY_PROTOCOL` | `SASL_PLAINTEXT` on the Condense sandbox, `PLAINTEXT` locally |
 | `KAFKA_SASL_MECHANISM` | e.g. `SCRAM-SHA-512` |
 | `KAFKA_SASL_USERNAME`, `KAFKA_SASL_PASSWORD` | Broker credentials |
-| `CONDENSE_WEBHOOK_URL`, `CONDENSE_WEBHOOK_TOKEN` | HTTP Input; SOS and operator actions are posted here, or to `telemetry.raw` when unset |
+| `CONDENSE_WEBHOOK_URL`, `CONDENSE_WEBHOOK_TOKEN` | Optional webhook for SOS and operator actions; when unset they are produced to `telemetry.raw` |
 | `DASHBOARD_PORT` | Dashboard port (default 8080) |
 | `LLM_API_KEY` | Optional. Rewrites the hospital brief; the template text is used when empty. `LLM_BASE_URL` and `LLM_MODEL` are optional extras for an OpenAI-compatible endpoint |
 
@@ -78,15 +86,15 @@ Measured against the simulator's ground truth: all five scenarios over the 30-ve
 | Accidental panics filtered (callback, no ambulance) | 5 of 5 (100%) |
 | Pothole spikes turned into incidents | 0 |
 | Incidents raised by background traffic | 0 |
-| Impact to dispatch, event time, p50 / p95 | 0 ms / 0 ms (dispatched on the packet that confirms it) |
+| Impact to dispatch, wall clock, local stack (s1 / s2 / s4) | 267 ms / 474 ms / 290 ms (see `docs/condense-deploy.md`) |
 | Pipeline compute for the tick that dispatches, p50 / p95 | about 15-20 ms / 15-35 ms (in-process, no network or broker) |
 | Minutes saved per dispatched incident vs a 30 min phone call | 12 to 17 min (model, see write-up) |
 
-Broker and network time on Condense is not included; it is recorded separately in `docs/condense-deploy.md` once deployed. The scenarios are the ones the thresholds were tuned on, so treat precision and recall as regression checks, not field accuracy.
+Condense end-to-end numbers are pending (not measured yet); they will go into `docs/condense-deploy.md`. The scenarios are the ones the thresholds were tuned on, so treat precision and recall as regression checks, not field accuracy.
 
 ## Data generator and the 5 scenarios
 
-The simulator (`pipeline/`) drives about 30 vehicles and 6 ambulances on Bengaluru routes: `cd pipeline && ROLE=simulator python -m gh.main --scenario s1` (`--sink http --url <webhook>` posts to the Condense HTTP Input instead of Kafka). Scenarios: `s1_night_crash`, `s2_panic_deviation`, `s3_accidental_panic`, `s4_ambulance_stuck`, `s5_pothole`. Pass one with `--scenario`, several comma separated, or `all`. To see all of them without any infrastructure use the replay command above. The dashboard header has demo buttons for s1..s5: live, they inject that scenario's packets through the same path as the SOS page (`CONDENSE_WEBHOOK_URL`, or `telemetry.raw`); in replay mode they jump to the scenario.
+The simulator (`pipeline/`) drives about 30 vehicles and 6 ambulances on Bengaluru routes: `cd pipeline && ROLE=simulator python -m gh.main --scenario s1` (`--sink http --url <webhook>` posts to a webhook instead of Kafka). Scenarios: `s1_night_crash`, `s2_panic_deviation`, `s3_accidental_panic`, `s4_ambulance_stuck`, `s5_pothole`. Pass one with `--scenario`, several comma separated, or `all`. To see all of them without any infrastructure use the replay command above. The dashboard header has demo buttons for s1..s5: live, they inject that scenario's packets through the same path as the SOS page (`CONDENSE_WEBHOOK_URL`, or `telemetry.raw`); in replay mode they jump to the scenario.
 
 ## What is simulated
 
