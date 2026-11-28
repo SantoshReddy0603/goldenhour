@@ -12,6 +12,8 @@ ENROUTE_MS = 600000
 CONFIRM_MS = 10000
 FRESH_MS = 30000
 MAX_AGE_MS = 600000
+STUCK_EXPIRE_MS = 120000
+MOVED_AWAY_M = 1000
 RANK = {"false_alarm": 0, "review": 1, "critical": 2}
 INCIDENT_TOPICS = ("critical", "review", "candidates")
 
@@ -45,9 +47,13 @@ class Dispatcher:
         if p.get("late"):
             return
         self.t = max(self.t, ts)
-        speed = p.get("speed_kmph") or 0.0
+        speed = p.get("speed_kmph")
         cur = self.pos.get(vid)
-        still = (cur["still_since"] if cur and cur["still_since"] is not None else ts) if speed < 3 else None
+        prev_still = cur["still_since"] if cur else None
+        if speed is None:
+            still = prev_still  # no speed reading: neither confirms nor breaks stillness
+        else:
+            still = (prev_still if prev_still is not None else ts) if speed < 3 else None
         self.pos[vid] = {"lat": p["lat"], "lon": p["lon"], "speed": speed, "ts": ts, "still_since": still}
         if p.get("vehicle_type") == "ambulance":
             self.ambs.setdefault(vid, {"busy": False, "incident": None, "stuck_pos": None})
@@ -57,9 +63,11 @@ class Dispatcher:
         sev = inc.get("severity")
         if not iid or sev not in RANK:
             return []
-        if now - (inc.get("timeline") or {}).get("detected_ts", now) > MAX_AGE_MS:
+        if now - (inc.get("timeline") or {}).get("impact_ts", now) > MAX_AGE_MS:
             return []
         rec = self.inc.get(iid)
+        if rec is not None and rec["closed"]:
+            return []
         if rec is not None and RANK[sev] <= RANK[rec["inc"]["severity"]]:
             return []
         if rec is None:
@@ -126,9 +134,14 @@ class Dispatcher:
                 return self._emit(iid, "enroute", now, "ambulance moving")
             if self.t - rec["assigned_t"] >= STUCK_MS:
                 old = rec["amb"]
-                self.ambs[old].update(busy=False, incident=None, stuck_pos=(amb["lat"], amb["lon"]))
+                self.ambs[old].update(busy=False, incident=None, stuck_pos=(amb["lat"], amb["lon"], self.t))
                 rec["amb"] = None
                 return self._dispatch(iid, now, f"{old} did not move for 60 s, reassigned", old)
+        elif rec["status"] == "enroute" and to_scene > rec["assign_dist"] + MOVED_AWAY_M:
+            old = rec["amb"]
+            self._release(rec)
+            rec["amb"] = None
+            return self._dispatch(iid, now, f"{old} is driving away from the scene, reassigned", old)
         elif rec["status"] == "enroute" and to_scene <= ARRIVE_M:
             rec["arrived_t"] = self.t
             return self._emit(iid, "arrived", now, "ambulance at scene")
@@ -157,7 +170,10 @@ class Dispatcher:
             p = self.pos.get(aid)
             if a["busy"] or p is None or self.t - p["ts"] > FRESH_MS:
                 continue
-            if a["stuck_pos"] and haversine_m(p["lat"], p["lon"], *a["stuck_pos"]) < STUCK_M:
+            if aid == replaced:
+                continue
+            sp = a["stuck_pos"]
+            if sp and self.t - sp[2] < STUCK_EXPIRE_MS and haversine_m(p["lat"], p["lon"], sp[0], sp[1]) < STUCK_M:
                 continue
             d = haversine_m(p["lat"], p["lon"], inc["lat"], inc["lon"])
             if best is None or d < best[0]:
@@ -173,7 +189,8 @@ class Dispatcher:
         aid = best[1]
         self.ambs[aid].update(busy=True, incident=iid, stuck_pos=None)
         p = self.pos[aid]
-        rec.update(amb=aid, assigned_t=self.t, assign_pos=(p["lat"], p["lon"]), attempts=rec["attempts"] + 1)
+        rec.update(amb=aid, assigned_t=self.t, assign_pos=(p["lat"], p["lon"]),
+                   assign_dist=best[0], attempts=rec["attempts"] + 1)
         return self._emit(iid, "reassigned" if replaced else "assigned", now, reason)
 
     def _emit(self, iid, status, now, reason):

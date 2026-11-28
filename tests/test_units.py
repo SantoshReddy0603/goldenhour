@@ -1,5 +1,7 @@
 import copy
 
+import pytest
+
 from gh.detector import Detector, severity, triage
 from gh.dispatcher import Dispatcher
 from gh.normalizer import Normalizer
@@ -83,7 +85,7 @@ def test_normalizer_sos_app_packet():
 def test_normalizer_condense_telematics_guess():
     out = Normalizer().process({"deviceId": "VEH-17", "timestamp": "2026-11-28T10:00:00Z",
                                 "location": {"latitude": 12.97, "longitude": 77.59}, "speed": 41,
-                                "ignition": "ON"}, NOW)
+                                "ignition": "ON"}, 1795860000500)
     p = out[0][2]
     assert p["vehicle_id"] == "VEH-17" and p["source"] == "condense-sim"
     assert p["lat"] == 12.97 and p["speed_kmph"] == 41.0 and p["ignition"] is True
@@ -298,7 +300,8 @@ def test_dispatcher_stillness_alert_confirms():
 def test_dispatcher_ignores_stale_incidents_after_replay():
     d = dispatcher_with_ambs()
     old = incident()
-    old["timeline"]["detected_ts"] = NOW - 3_600_000
+    old["timeline"]["impact_ts"] = NOW - 3_600_000
+    old["timeline"]["detected_ts"] = NOW  # the detector stamps detected_ts with replay time
     assert d.on_incident(old, NOW) == []
 
 
@@ -322,7 +325,7 @@ def test_dispatcher_releases_enroute_ambulance_that_never_arrives():
     for s in range(1, 700):
         t = NOW + s * 1000
         # AMB-A drives away from base (so it counts as moving) but never reaches the scene
-        d.on_telemetry(amb_pkt("AMB-A", 12.951 + 0.0002 * min(s, 5), 77.601 + 0.01, t))
+        d.on_telemetry(amb_pkt("AMB-A", 12.951 + 0.0002 * min(s, 5), 77.601 + 0.005, t))
         d.on_telemetry(amb_pkt("AMB-B", 13.05, 77.70, t))
         out += [o[2] for o in d.tick(t)]
     states = [o["status"] for o in out]
@@ -330,6 +333,180 @@ def test_dispatcher_releases_enroute_ambulance_that_never_arrives():
     assert d.ambs["AMB-A"]["busy"] is False
     # the unit is free again for a new incident
     again = incident("INC-X-2")
-    again["timeline"]["detected_ts"] = NOW + 700_000
+    again["timeline"].update(impact_ts=NOW + 700_000, detected_ts=NOW + 700_000)
     o = d.on_incident(again, NOW + 700_000)[0][2]
     assert o["status"] == "assigned" and o["ambulance_id"] == "AMB-A"
+
+
+# regression tests for the audit fixes
+
+def test_normalizer_drops_far_future_timestamp():
+    n = Normalizer()
+    assert n.process(raw(1, ts=NOW * 1000), NOW) == []  # microseconds read as milliseconds
+    assert n.process(raw(2, ts=NOW + 3_600_000), NOW) == []
+    assert n.dropped["future_ts"] == 2
+    assert len(n.process(raw(3, ts=NOW + 60_000), NOW)) == 1
+
+
+def test_normalizer_clock_reset_is_not_late():
+    n = Normalizer()
+    n.process(raw(1, ts=NOW + 200_000), NOW + 200_000)
+    out = n.process(raw(2, ts=NOW), NOW + 201_000)  # device clock jumped back 200 s
+    assert "late" not in out[0][2]
+    assert "late" not in n.process(raw(3, ts=NOW + 1000), NOW + 202_000)[0][2]
+
+
+def test_normalizer_nan_timestamp_is_bad_ts():
+    n = Normalizer()
+    assert n.process(raw(device_ts="nan"), NOW) == []
+    assert n.process(raw(2, device_ts="inf"), NOW) == []
+    assert n.dropped["bad_ts"] == 2
+
+
+def test_dispatcher_dismissed_incident_does_not_take_a_unit_when_it_escalates():
+    d = dispatcher_with_ambs()
+    d.on_incident(incident(sev="review"), NOW)
+    d.on_control({"incident_id": "INC-X-1", "action": "dismiss"}, NOW + 1000)
+    assert d.on_incident(incident(sev="critical"), NOW + 2000) == []
+    assert not any(a["busy"] for a in d.ambs.values())
+
+
+def test_dispatcher_stale_guard_uses_impact_time():
+    d = dispatcher_with_ambs()
+    old = incident()
+    old["timeline"].update(impact_ts=NOW - 1_800_000, detected_ts=NOW)
+    assert d.on_incident(old, NOW) == []
+
+
+def test_dispatcher_stuck_marker_expires():
+    d = dispatcher_with_ambs()
+    d.ambs["AMB-A"]["stuck_pos"] = (12.951, 77.601, NOW)
+    assert d.on_incident(incident(), NOW)[0][2]["ambulance_id"] == "AMB-B"
+    d = dispatcher_with_ambs()
+    d.ambs["AMB-A"]["stuck_pos"] = (12.951, 77.601, NOW)
+    later = NOW + 130_000
+    d.on_telemetry(amb_pkt("AMB-A", 12.951, 77.601, later))
+    d.on_telemetry(amb_pkt("AMB-B", 13.05, 77.70, later))
+    assert d.on_incident(incident(), later)[0][2]["ambulance_id"] == "AMB-A"
+
+
+def test_dispatcher_releases_unit_driving_away_from_scene():
+    d = dispatcher_with_ambs()
+    d.on_incident(incident(), NOW)
+    d.on_telemetry(amb_pkt("AMB-A", 12.9525, 77.601, NOW + 1000))
+    assert d.tick(NOW + 1000)[0][2]["status"] == "enroute"
+    d.on_telemetry(amb_pkt("AMB-B", 13.05, 77.70, NOW + 2000))
+    d.on_telemetry(amb_pkt("AMB-A", 12.975, 77.601, NOW + 2000))  # about 2.8 km past the scene
+    o = d.tick(NOW + 2000)[0][2]
+    assert o["status"] == "reassigned" and o["ambulance_id"] == "AMB-B"
+    assert d.ambs["AMB-A"]["busy"] is False
+
+
+def test_dispatcher_missing_speed_does_not_confirm_stillness():
+    d = Dispatcher()
+    d.on_telemetry({"vehicle_id": "X", "vehicle_type": "bus", "ts": NOW, "lat": 12.95, "lon": 77.6, "speed_kmph": 40.0})
+    d.on_telemetry({"vehicle_id": "X", "vehicle_type": "bus", "ts": NOW + 1000, "lat": 12.95, "lon": 77.6, "speed_kmph": None})
+    assert d.pos["X"]["still_since"] is None
+
+
+def test_kafka_consumer_error_does_not_tear_down_client(monkeypatch):
+    pytest.importorskip("confluent_kafka")
+    from gh import kafkaio
+
+    class Err:
+        def __init__(self, fatal):
+            self._fatal = fatal
+
+        def fatal(self):
+            return self._fatal
+
+        def code(self):
+            return -195
+
+        def __str__(self):
+            return "transport"
+
+    class Msg:
+        def __init__(self, e):
+            self.e = e
+
+        def error(self):
+            return self.e
+
+    class Consumer:
+        made = 0
+        calls = 0
+
+        def __init__(self):
+            Consumer.made += 1
+
+        def consume(self, **kw):
+            Consumer.calls += 1
+            if Consumer.calls >= 3:
+                kafkaio.stop.set()
+            return [Msg(Err(False))]
+
+        def close(self):
+            pass
+
+    class Producer:
+        def poll(self, t):
+            pass
+
+        def flush(self, t):
+            pass
+
+    monkeypatch.setattr(kafkaio, "make_consumer", lambda *a, **k: Consumer())
+    monkeypatch.setattr(kafkaio, "make_producer", lambda *a, **k: Producer())
+    monkeypatch.setattr(kafkaio, "install_signals", lambda: None)
+    kafkaio.stop.clear()
+    try:
+        kafkaio.run("t", Normalizer(), {"raw": "raw"}, {"clean": "clean"})
+    finally:
+        kafkaio.stop.clear()
+    assert Consumer.made == 1 and Consumer.calls == 3
+
+
+def test_simulator_consumes_orders_whenever_sink_is_kafka(monkeypatch):
+    pytest.importorskip("confluent_kafka")
+    from gh import simulator
+
+    class Consumer:
+        def consume(self, **kw):
+            return []
+
+        def close(self):
+            pass
+
+    made = []
+    monkeypatch.delenv("KAFKA_BOOTSTRAP", raising=False)
+    monkeypatch.delenv("KAFKA_BOOTSTRAP_SERVERS", raising=False)
+    monkeypatch.setattr(simulator, "kafka_sink", lambda: (lambda packets: None))
+    monkeypatch.setattr(simulator, "orders_consumer", lambda: made.append(1) or Consumer())
+    simulator.main(["--scenario", "s1", "--duration", "2", "--sink", "kafka"])
+    assert made == [1]
+
+
+def test_sos_endpoint_rejects_markup_in_vehicle_reg():
+    pytest.importorskip("confluent_kafka")
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "dashboard"))
+    from pydantic import ValidationError
+    from app import Sos
+    assert Sos(vehicle_reg="KA01AB1234", lat=12.9, lon=77.6).vehicle_reg == "KA01AB1234"
+    for bad in ('<img src=x onerror=alert(1)>', 'A' * 40, "KA'01"):
+        try:
+            Sos(vehicle_reg=bad, lat=12.9, lon=77.6)
+        except ValidationError:
+            continue
+        raise AssertionError(bad)
+
+
+def test_dashboard_escapes_ids_in_map_tooltips():
+    import re
+    from pathlib import Path
+    js = (Path(__file__).resolve().parents[1] / "dashboard" / "static" / "app.js").read_text()
+    for call in re.findall(r"bindTooltip\(`([^`]*)`", js):
+        for ref in re.findall(r"\$\{([^}]*)\}", call):
+            assert ref.startswith("esc(") or "Math." in ref or ref in ("eta", "h.trauma ? \", trauma\" : \"\""), ref

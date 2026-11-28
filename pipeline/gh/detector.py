@@ -186,11 +186,12 @@ class Detector:
         p = st.pending
         fire = False
         if p is not None:
-            if speed is not None and p["v0"] is not None:
+            if ts - p["ts"] >= DROP_WINDOW_MS:
+                st.pending = None
+                p = None
+            elif speed is not None and p["v0"] is not None:
                 p["vmin"] = min(p["vmin"], speed) if p["vmin"] is not None else speed
                 fire = p["v0"] - p["vmin"] >= DROP_KMPH
-            if not fire and ts - p["ts"] >= DROP_WINDOW_MS:
-                st.pending = None
         if not (fire or rollover):
             return None
         if st.last_crash_ts is not None and ts - st.last_crash_ts < CRASH_COOLDOWN_MS:
@@ -247,6 +248,10 @@ class Detector:
         tamper = st.tamper_ts is not None and ts - st.tamper_ts <= PRESS_WINDOW_MS
         score, why = triage(speed, off, still_s, night, len(st.presses), (ts - st.held_start) / 1000,
                             tamper, pkt.get("source") == "sos-app")
+        if pkt.get("source") == "sos-app":
+            # an app SOS is a single packet per press, so each one counts as a fresh press
+            st.prev_panic = False
+            st.held_start = None
         sev = severity(score)
         if RANK[sev] <= ep["rank"]:
             return None
