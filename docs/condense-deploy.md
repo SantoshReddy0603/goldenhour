@@ -23,6 +23,7 @@ upper and lower case, and a few aliases are accepted.
 | `PORT` or `HEALTH_PORT` | optional health endpoint | `GET /` returns 200 while the loop runs; must match the port Condense exposes |
 | `GH_DATA_DIR` | routes and places JSON | `/app/data` in the image |
 | `CONDENSE_WEBHOOK_URL`, `CONDENSE_WEBHOOK_TOKEN` | simulator http sink | token is sent as a Bearer header |
+| `SIM_SCENARIO`, `SIM_SPEED`, `SIM_DURATION`, `SIM_SINK` | simulator only | same as the `--scenario`, `--speed`, `--duration`, `--sink` flags (`SIM_SCENARIO=s1` or `all`), so a Condense node can run a scenario without a command line |
 
 ## Topics per role
 
@@ -49,7 +50,15 @@ Only the 10 contract topics are used. Bad packets are logged and counted, not fo
    Wire inputs and outputs to the topics in the table; the health `PORT` is optional.
 3. Create the simulator the same way with `ROLE=simulator`, or run it from a laptop: `python -m gh.main --scenario all --sink http --url $CONDENSE_WEBHOOK_URL`.
 
-## Prebuilt connectors and utilities
+## Condense workspace status (28 Nov)
+
+The workspace catalog (free plan, v3.0.0) lists only Scania, NATS and Data Simulator connectors and no prebuilt transforms, so
+HTTP Input, Geofence, Alerts, Split and KSQL are not available there. The deployed pipeline therefore uses the same image for every stage:
+`gh-normalizer`, `gh-detector` and `gh-dispatcher` run (screenshot: `docs/screenshots/condense_pipeline_running.jpg`), the dispatcher is set to
+`DISPATCH_INPUT=candidates` (no Split) and confirms stillness itself, and input comes from a fourth node cloned from `gh-normalizer` with
+`ROLE=simulator`, `SIM_SCENARIO=<s1..s5|all>`, writing straight to `wake-up-neo_.telemetry.raw`. Needs the image version that includes the `SIM_*` variables.
+
+## Prebuilt connectors and utilities (when available in a workspace)
 
 - **HTTP Input connector**: webhook that writes to `telemetry.raw`. Used by the simulator (`--sink http`), the SOS page and operator actions.
 - **Geofence utility**: input `telemetry.clean`, output `geofence.events`; zones are the black spots and hospital areas in `data/places.json`.
