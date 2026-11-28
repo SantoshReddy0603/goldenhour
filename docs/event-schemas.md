@@ -55,8 +55,9 @@ Packets in a Condense Data Simulator telematics shape are also accepted; the nor
  "speed_kmph":38.5,"heading_deg":112,"ignition":true,"main_power":true,"panic":false,
  "accel_g":{"x":0.02,"y":-0.11,"z":1.01},"tilt_deg":3.0,"route_id":"500D","packet_type":"NR"}
 ```
-Normalizer drops malformed packets (logged with a reason and counted; no DLQ topic because of the 10-topic limit), drops duplicates (vehicle_id+seq), and flags
-out-of-order packets (`late:true`) instead of dropping them.
+Normalizer drops malformed packets (logged with a reason and counted; no DLQ topic because of the 10-topic limit), drops duplicates (vehicle_id+seq+ts, since frame counters restart after a reboot), drops timestamps more than 5 min ahead of ingest time (`future_ts`), and flags
+out-of-order packets (`late:true`) instead of dropping them; a jump back of more than 60 s is treated as a device clock reset, not a late packet.
+Rejected packets are counted by reason (`bad_ts`, `future_ts`, `duplicate`, `bad_coords`, ...); the normalizer health endpoint reports them under `rejected`.
 
 ## 3. Enriched packet (`telemetry.enriched`)
 Canonical packet plus: `impact_recent` (bool, impact within last 60 s), `still` (bool, speed < 3 km/h for 5 s),
@@ -89,11 +90,11 @@ confidence and stamp `timeline.confirmed_ts`. Not written on Condense: the dispa
 {"schema":"gh.dispatch.v1","incident_id":"INC-KA01F4521-1764290003120","status":"assigned",
  "ambulance_id":"AMB-108-03","hospital":{"id":"H03","name":"Victoria Hospital (approx.)","lat":12.9634,"lon":77.5737,"trauma":true},
  "distance_km":4.2,"eta_s":540,"dispatched_ts":1764290002400,"reason":"nearest free ALS ambulance",
- "police_unit":"PCR-HSR-2","notify":["control_room","hospital","fleet_owner"]}
+ "police_unit":"PCR-HSR-2","notify":["control_room","hospital","fleet_owner","police"]}
 ```
 Extra optional fields the dispatcher adds: `vehicle_id`, `type`, `lat`, `lon` (incident), `confirmed_ts` (stillness confirmation,
 null until then; a later order with the same status carries it, so `dispatched_ts` is non-decreasing per incident),
-`police` inside `notify` when a police unit is sent. Raw/clean packets may carry `sim_hour` (simulation only, drives the night rule).
+`police` inside `notify` on every dispatch order (callback orders notify only the control room). Raw/clean packets may carry `sim_hour` (simulation only, drives the night rule).
 `status`: assigned | enroute | reassigned | arrived | callback (false alarm: operator calls driver, no ambulance) | no_unit (critical incident, no free ambulance yet; `ambulance_id`, `distance_km` and `eta_s` are null, sent once and a normal order follows when a unit frees up) | closed (ambulance was enroute for 10 min without reaching the scene; the unit is released and the incident closed).
 The dispatcher reads `incidents.review` only to emit `callback` for false_alarm and to act on operator approve/dismiss.
 Re-assign when the assigned ambulance moves < 50 m in 60 s after assignment.

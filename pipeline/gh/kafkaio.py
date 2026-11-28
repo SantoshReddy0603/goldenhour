@@ -88,6 +88,8 @@ def run(role, proc, in_topics, out_topics):
     """in_topics / out_topics: {short: full topic name}. Runs until SIGTERM."""
     install_signals()
     health = Health(config.env("PORT", "HEALTH_PORT"))
+    if hasattr(proc, "dropped"):
+        health.stats["rejected"] = proc.dropped  # rejected packets by reason, live view of the normalizer's counters
     by_full = {v: k for k, v in in_topics.items()}
     backoff = 1.0
     while not stop.is_set():
@@ -104,9 +106,11 @@ def run(role, proc, in_topics, out_topics):
                 outs = []
                 for m in msgs:
                     if m.error():
-                        if m.error().code() in (-191, 3):  # partition eof / unknown topic yet
-                            continue
-                        raise KafkaException(m.error())
+                        if m.error().fatal():
+                            raise KafkaException(m.error())
+                        if m.error().code() not in (-191, 3):  # partition eof / unknown topic yet stay quiet
+                            log.warning("consumer error: %s", m.error())
+                        continue
                     health.stats["in"] += 1
                     try:
                         value = json.loads(m.value())

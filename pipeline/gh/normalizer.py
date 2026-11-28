@@ -1,5 +1,6 @@
 """telemetry.raw -> telemetry.clean (gh.telemetry.v1). Bad packets are logged and counted, not forwarded."""
 import logging
+import math
 import re
 from collections import OrderedDict
 from datetime import datetime
@@ -20,6 +21,8 @@ ALIASES = {
     "ignition": ["ign", "ignition", "ignitionstatus", "ignitionon", "acc"],
     "type": ["vehicletype", "type", "category"],
 }
+FUTURE_MS = 300000   # a device clock more than 5 min ahead of ingest time is bad data
+RESET_MS = 60000     # a jump back larger than this is a clock reset, not a late packet
 _unknown_logged = 0
 
 
@@ -53,6 +56,8 @@ def _num(v):
 def _ts_ms(v):
     n = _num(v)
     if n is not None:
+        if not math.isfinite(n):
+            return None
         if n < 1e11:
             n *= 1000
         return int(n)
@@ -75,7 +80,7 @@ class Normalizer:
         self.seen = OrderedDict()
         self.dedupe_size = dedupe_size
         self.last_ts = {}
-        self.dropped = {}
+        self.dropped = {}   # reason -> count of rejected packets (bad_ts, future_ts, duplicate, ...)
 
     def handle(self, topic, key, value, now):
         return self.process(value, now)
@@ -104,7 +109,7 @@ class Normalizer:
         if len(self.seen) > self.dedupe_size:
             self.seen.popitem(last=False)
         last = self.last_ts.get(vid)
-        if last is not None and pkt["ts"] < last:
+        if last is not None and last - RESET_MS <= pkt["ts"] < last:
             pkt["late"] = True
         else:
             self.last_ts[vid] = pkt["ts"]
@@ -149,6 +154,8 @@ class Normalizer:
         ts = _ts_ms(ts_raw) if ts_raw is not None else now
         if ts is None:
             return None, "bad_ts"
+        if ts > now + FUTURE_MS:
+            return None, "future_ts"
         speed = _num(_find(flat, "speed"))
         if speed is not None and not (0 <= speed <= 400):
             return None, "bad_speed"
