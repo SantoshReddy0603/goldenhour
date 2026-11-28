@@ -93,12 +93,14 @@ class Normalizer:
         pkt, reason = self._map(raw, now)
         if reason:
             return self._drop(raw, reason)
-        vid, seq = pkt["vehicle_id"], pkt["seq"]
-        if (vid, seq) in self.seen:
-            self.seen.move_to_end((vid, seq))
+        vid = pkt["vehicle_id"]
+        # frame counters restart when a device reboots, so the timestamp is part of the key
+        dk = (vid, pkt["seq"], pkt["ts"])
+        if dk in self.seen:
+            self.seen.move_to_end(dk)
             self.dropped["duplicate"] = self.dropped.get("duplicate", 0) + 1
             return []
-        self.seen[(vid, seq)] = 1
+        self.seen[dk] = 1
         if len(self.seen) > self.dedupe_size:
             self.seen.popitem(last=False)
         last = self.last_ts.get(vid)

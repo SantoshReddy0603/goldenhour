@@ -35,6 +35,12 @@ def test_normalizer_dedupes_by_vehicle_and_seq():
     assert n.dropped["duplicate"] == 1
 
 
+def test_normalizer_accepts_frame_reset_after_reboot():
+    n = Normalizer()
+    assert len(n.process(raw(1), NOW)) == 1
+    assert len(n.process(raw(1, ts=NOW + 60000), NOW + 60000)) == 1
+
+
 def test_normalizer_dedupe_is_bounded():
     n = Normalizer(dedupe_size=3)
     for i in range(1, 6):
