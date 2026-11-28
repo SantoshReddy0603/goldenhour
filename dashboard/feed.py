@@ -10,7 +10,8 @@ from confluent_kafka import Consumer, KafkaError, Producer
 
 log = logging.getLogger("dashboard.feed")
 
-PREFIX = os.getenv("TOPIC_PREFIX", "")
+PREFIX = os.getenv("TOPIC_PREFIX") or "gh"  # same default as the pipeline (an empty value means "gh")
+_producer_lock = threading.Lock()
 SUFFIXES = [
     "telemetry.raw",
     "telemetry.clean",
@@ -101,8 +102,9 @@ class KafkaFeed:
             c.close()
 
     def produce(self, suffix, key, value):
-        if self.producer is None:
-            self.producer = Producer({**kafka_conf(), "message.timeout.ms": 10000})
+        with _producer_lock:
+            if self.producer is None:
+                self.producer = Producer({**kafka_conf(), "message.timeout.ms": 10000})
         self.producer.produce(topic(suffix), key=key, value=json.dumps(value).encode())
         self.producer.poll(0)
         self.producer.flush(2)

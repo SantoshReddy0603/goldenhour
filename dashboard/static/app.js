@@ -13,6 +13,7 @@ const iMarkers = new Map();
 const lines = new Map();
 let places = { hospitals: [], black_spots: [] };
 let filtered = [];
+let mode = "";
 let knownCards = new Set();
 let lastFeed = "";
 
@@ -46,14 +47,14 @@ function vehIcon(v) {
 function drawPlaces() {
   places.black_spots.forEach((b) => {
     L.circle([b.lat, b.lon], { radius: b.radius_m, color: "#ff4d4f", weight: 1.5, dashArray: "6 5", fillColor: "#ff4d4f", fillOpacity: 0.12 })
-      .bindTooltip(`Black spot ${b.id}: ${b.name}`)
+      .bindTooltip(`Black spot ${esc(b.id)}: ${esc(b.name)}`)
       .addTo(map);
   });
   places.hospitals.forEach((h) => {
     L.marker([h.lat, h.lon], {
       icon: L.divIcon({ className: "", iconSize: [26, 26], html: `<div class="hosp ${h.trauma ? "" : "no"}">H</div>` }),
     })
-      .bindTooltip(`${h.name}${h.trauma ? ", trauma" : ""}`)
+      .bindTooltip(`${esc(h.name)}${h.trauma ? ", trauma" : ""}`)
       .addTo(map);
   });
 }
@@ -63,7 +64,7 @@ function updateVehicle(v) {
   const key = [v.type, v.busy, v.harsh, Math.round((v.hdg || 0) / 20)].join("|");
   let m = vMarkers.get(v.id);
   if (!m) {
-    m = L.marker([v.lat, v.lon], { icon: vehIcon(v), zIndexOffset: v.type === "ambulance" ? 800 : 0 }).bindTooltip(`${v.id} (${v.type})`);
+    m = L.marker([v.lat, v.lon], { icon: vehIcon(v), zIndexOffset: v.type === "ambulance" ? 800 : 0 }).bindTooltip(`${esc(v.id)} (${esc(v.type)})`);
     m.addTo(map);
     vMarkers.set(v.id, m);
   } else {
@@ -92,7 +93,7 @@ function drawIncidentMarker(i) {
   } else {
     m.setIcon(incIcon(i));
   }
-  m.bindTooltip(`${i.type} ${i.vehicle_id} ${Math.round(i.confidence * 100)}%`);
+  m.bindTooltip(`${esc(i.type)} ${esc(i.vehicle_id)} ${Math.round(i.confidence * 100)}%`);
 }
 
 const ACTIVE = ["assigned", "enroute", "reassigned"];
@@ -123,7 +124,7 @@ function drawLines() {
       lines.set(id, l);
     }
     l[0].setLatLngs([[a.lat, a.lon], [i.lat, i.lon]]);
-    l[0].unbindTooltip().bindTooltip(`${o.ambulance_id}  ${eta}`, { permanent: true, direction: "center", className: "eta" });
+    l[0].unbindTooltip().bindTooltip(`${esc(o.ambulance_id)}  ${eta}`, { permanent: true, direction: "center", className: "eta" });
   });
 }
 
@@ -235,7 +236,7 @@ function renderBriefs() {
     list
       .map((i) => {
         const o = i.order;
-        return `<div class="brief"><div class="row"><span class="hn">${esc(o.hospital ? o.hospital.name : "Hospital")}</span><span class="mute">${i.incident_id.split("-").slice(0, 2).join("-")}</span></div>
+        return `<div class="brief"><div class="row"><span class="hn">${esc(o.hospital ? o.hospital.name : "Hospital")}</span><span class="mute">${esc(i.incident_id.split("-").slice(0, 2).join("-"))}</span></div>
         <pre>${esc(briefs[i.incident_id])}</pre><div class="mute">Notified: ${(o.notify || []).map(esc).join(", ")}</div></div>`;
       })
       .join("") || '<div class="empty">Briefs appear when an ambulance is dispatched.</div>';
@@ -367,9 +368,15 @@ function connect() {
     if (m.t === "snap") {
       m.vehicles.forEach(updateVehicle);
       incs.clear();
+      iMarkers.forEach((x) => map.removeLayer(x));
+      iMarkers.clear();
+      lines.forEach((l) => l.forEach((x) => map.removeLayer(x)));
+      lines.clear();
+      first.clear();
       m.incidents.forEach(upsertIncident);
       Object.assign(briefs, m.briefs);
       filtered = m.filtered;
+      mode = m.mode;
       $("mode").textContent = m.mode;
       $("demo-label").textContent = m.mode === "live" ? "Demo: run scenario" : "Demo: jump to scenario";
       $("mode").className = "pill " + (m.mode === "live" ? "live" : "replay");
@@ -382,7 +389,7 @@ function connect() {
       filtered.unshift(m.ev);
     } else if (m.t === "health") {
       renderHealth(m);
-      if (m.kafka === "reconnecting") $("mode").textContent = "kafka reconnecting";
+      $("mode").textContent = m.kafka === "reconnecting" ? "kafka reconnecting" : mode;
     }
     refresh();
   };

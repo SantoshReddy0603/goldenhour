@@ -13,7 +13,7 @@ import uvicorn
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 import feed
 from state import State, Store, TOPIC_STAGE, llm_brief, now_ms
@@ -186,10 +186,10 @@ async def operator(body: Operator):
 
 
 class Sos(BaseModel):
-    vehicle_reg: str
-    lat: float
-    lon: float
-    note: str = ""
+    vehicle_reg: str = Field(max_length=20, pattern=r"^[A-Za-z0-9 _-]+$")
+    lat: float = Field(ge=-90, le=90)
+    lon: float = Field(ge=-180, le=180)
+    note: str = Field("", max_length=500)
 
 
 @app.post("/api/sos")
