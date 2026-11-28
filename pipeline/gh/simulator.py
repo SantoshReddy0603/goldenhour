@@ -283,12 +283,12 @@ def orders_consumer():
 
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="simulator")
-    ap.add_argument("--scenario", default="background",
+    ap.add_argument("--scenario", default=config.env("SIM_SCENARIO", default="background"),
                     help="background | s1..s5 | all (comma separated); scenarios run over the background fleet")
-    ap.add_argument("--speed", type=float, default=1.0, help="time multiplier")
+    ap.add_argument("--speed", type=float, default=float(config.env("SIM_SPEED", default="1")), help="time multiplier")
     ap.add_argument("--sink", choices=("kafka", "http"), default=config.env("SIM_SINK", default="kafka"))
     ap.add_argument("--url", default=config.env("CONDENSE_WEBHOOK_URL"))
-    ap.add_argument("--duration", type=int, default=0, help="seconds of simulated time, 0 = until stopped")
+    ap.add_argument("--duration", type=int, default=int(config.env("SIM_DURATION", default="0")), help="seconds of simulated time, 0 = until stopped")
     ap.add_argument("--no-background", action="store_true")
     ap.add_argument("--seed", type=int, default=7)
     a = ap.parse_args(argv)
