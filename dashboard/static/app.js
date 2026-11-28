@@ -136,7 +136,7 @@ function noteOrder(i) {
     o._rx = prev && prev.eta_s === o.eta_s && prev.status === o.status ? prev._rx : Date.now();
   }
   if (o.status === "reassigned") reassign.set(i.incident_id, { ts: o.dispatched_ts, eta: o.eta_s });
-  if (!first.has(i.incident_id) && o.status !== "callback") first.set(i.incident_id, { ts: o.dispatched_ts, eta: o.eta_s });
+  if (!first.has(i.incident_id) && o.status !== "callback" && o.status !== "no_unit" && o.status !== "closed") first.set(i.incident_id, { ts: o.dispatched_ts, eta: o.eta_s });
 }
 
 function upsertIncident(i) {
@@ -188,6 +188,8 @@ function statusLine(i) {
   if (i.severity === "false_alarm") return '<div class="status mute">filtered: callback only</div>';
   if (!o || o.status === "callback")
     return i.severity === "review" ? '<div class="status">waiting for operator decision</div>' : '<div class="status mute">dispatching...</div>';
+  if (o.status === "no_unit") return '<div class="status">no ambulance available, retrying</div>';
+  if (o.status === "closed") return `<div class="status mute">closed: ${esc(o.ambulance_id)} did not reach the scene, unit released</div>`;
   const h = o.hospital ? ` to ${esc(o.hospital.name)}` : "";
   const prev = o.prev_ambulances || [];
   const re = prev.length
@@ -228,7 +230,7 @@ function renderFeed() {
 }
 
 function renderBriefs() {
-  const list = [...incs.values()].filter((i) => i.order && i.order.status !== "callback" && briefs[i.incident_id]).sort((a, b) => detected(b) - detected(a));
+  const list = [...incs.values()].filter((i) => i.order && i.order.status !== "callback" && i.order.status !== "no_unit" && i.order.status !== "closed" && briefs[i.incident_id]).sort((a, b) => detected(b) - detected(a));
   $("briefs").innerHTML =
     list
       .map((i) => {
@@ -325,9 +327,9 @@ fetch("scorecard.json")
 
 /* ---------- pipeline health ---------- */
 const STAGES = [
-  ["telemetry.raw", "HTTP Input"], ["telemetry.clean", "normalizer"], ["geofence.events", "Geofence"],
-  ["telemetry.enriched", "detector"], ["incidents.candidates", "detector"], ["alerts.stillness", "Alerts"],
-  ["incidents.critical", "Split"], ["incidents.review", "Split"], ["dispatch.orders", "dispatcher"], ["hotspots", "ksqlDB"],
+  ["telemetry.raw", "simulator"], ["telemetry.clean", "normalizer"], ["geofence.events", "detector (optional)"],
+  ["telemetry.enriched", "detector"], ["incidents.candidates", "detector"], ["alerts.stillness", "optional"],
+  ["incidents.critical", "optional"], ["incidents.review", "optional"], ["dispatch.orders", "dispatcher"], ["hotspots", "optional"],
 ];
 $("health").innerHTML = STAGES.map(([t, who]) => `<div class="stage" id="h-${t}"><label>${t}</label><b>-</b><small>${who}</small></div>`).join("");
 function renderHealth(m) {

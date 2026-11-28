@@ -8,6 +8,7 @@ STUCK_MS = 60000
 STUCK_M = 50
 ARRIVE_M = 100
 RELEASE_MS = 120000
+ENROUTE_MS = 600000
 CONFIRM_MS = 10000
 FRESH_MS = 30000
 MAX_AGE_MS = 600000
@@ -110,6 +111,11 @@ class Dispatcher:
         return outs
 
     def _progress(self, iid, rec, now):
+        if rec["status"] == "enroute" and self.t - rec["assigned_t"] >= ENROUTE_MS:
+            outs = self._emit(iid, "closed", now, "ambulance did not reach the scene in 10 min, unit released")
+            self._release(rec)
+            rec["closed"] = True
+            return outs
         amb = self.pos.get(rec["amb"])
         if amb is None:
             return []
@@ -156,16 +162,18 @@ class Dispatcher:
             d = haversine_m(p["lat"], p["lon"], inc["lat"], inc["lon"])
             if best is None or d < best[0]:
                 best = (d, aid)
-        if best is None:
-            return []
-        aid = best[1]
-        self.ambs[aid].update(busy=True, incident=iid, stuck_pos=None)
-        p = self.pos[aid]
-        rec.update(amb=aid, assigned_t=self.t, assign_pos=(p["lat"], p["lon"]), attempts=rec["attempts"] + 1)
         rec["hospital"] = rec["hospital"] or min(
             self.hospitals, key=lambda h: haversine_m(inc["lat"], inc["lon"], h["lat"], h["lon"]))
         rec["police"] = rec["police"] or min(
             self.police, key=lambda h: haversine_m(inc["lat"], inc["lon"], h["lat"], h["lon"]))
+        if best is None:
+            if rec["status"] == "no_unit":
+                return []
+            return self._emit(iid, "no_unit", now, "no free ambulance available, retrying")
+        aid = best[1]
+        self.ambs[aid].update(busy=True, incident=iid, stuck_pos=None)
+        p = self.pos[aid]
+        rec.update(amb=aid, assigned_t=self.t, assign_pos=(p["lat"], p["lon"]), attempts=rec["attempts"] + 1)
         return self._emit(iid, "reassigned" if replaced else "assigned", now, reason)
 
     def _emit(self, iid, status, now, reason):
@@ -173,7 +181,7 @@ class Dispatcher:
         inc = rec["inc"]
         rec["status"] = status
         p = self.pos.get(rec["amb"]) or {"lat": inc["lat"], "lon": inc["lon"]}
-        km = haversine_m(p["lat"], p["lon"], inc["lat"], inc["lon"]) * ROAD_FACTOR / 1000
+        km = haversine_m(p["lat"], p["lon"], inc["lat"], inc["lon"]) * ROAD_FACTOR / 1000 if rec["amb"] else None
         h = rec["hospital"]
         return [("orders", iid, {
             "schema": "gh.dispatch.v1",
@@ -181,8 +189,8 @@ class Dispatcher:
             "status": status,
             "ambulance_id": rec["amb"],
             "hospital": {"id": h["id"], "name": h["name"], "lat": h["lat"], "lon": h["lon"], "trauma": h["trauma"]},
-            "distance_km": round(km, 1),
-            "eta_s": int(km / AVG_KMPH * 3600),
+            "distance_km": round(km, 1) if km is not None else None,
+            "eta_s": int(km / AVG_KMPH * 3600) if km is not None else None,
             "dispatched_ts": now,
             "reason": reason,
             "police_unit": rec["police"]["id"],

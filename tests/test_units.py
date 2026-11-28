@@ -280,10 +280,12 @@ def test_dispatcher_escalation_from_false_alarm_to_critical():
 def test_dispatcher_waits_when_no_ambulance_then_assigns():
     d = Dispatcher()
     d.on_telemetry({"vehicle_id": "X", "vehicle_type": "bus", "ts": NOW, "lat": 12.95, "lon": 77.6, "speed_kmph": 0.0})
-    assert d.on_incident(incident(), NOW) == []
+    first = d.on_incident(incident(), NOW)
+    assert [o[2]["status"] for o in first] == ["no_unit"] and first[0][2]["ambulance_id"] is None
+    assert d.tick(NOW + 500) == []  # told once, not on every tick
     d.on_telemetry(amb_pkt("AMB-A", 12.951, 77.601, NOW + 1000))
     out = d.tick(NOW + 1000)
-    assert out and out[0][2]["ambulance_id"] == "AMB-A"
+    assert out and out[0][2]["ambulance_id"] == "AMB-A" and out[0][2]["status"] == "assigned"
 
 
 def test_dispatcher_stillness_alert_confirms():
@@ -311,3 +313,23 @@ def test_dispatcher_reassigns_after_60s_without_movement():
         out += d.tick(t)
     st = [o[2] for o in out]
     assert st and st[0]["status"] == "reassigned" and st[0]["ambulance_id"] == "AMB-B"
+
+
+def test_dispatcher_releases_enroute_ambulance_that_never_arrives():
+    d = dispatcher_with_ambs()
+    d.on_incident(incident(), NOW)
+    out = []
+    for s in range(1, 700):
+        t = NOW + s * 1000
+        # AMB-A drives away from base (so it counts as moving) but never reaches the scene
+        d.on_telemetry(amb_pkt("AMB-A", 12.951 + 0.0002 * min(s, 5), 77.601 + 0.01, t))
+        d.on_telemetry(amb_pkt("AMB-B", 13.05, 77.70, t))
+        out += [o[2] for o in d.tick(t)]
+    states = [o["status"] for o in out]
+    assert "enroute" in states and states[-1] == "closed"
+    assert d.ambs["AMB-A"]["busy"] is False
+    # the unit is free again for a new incident
+    again = incident("INC-X-2")
+    again["timeline"]["detected_ts"] = NOW + 700_000
+    o = d.on_incident(again, NOW + 700_000)[0][2]
+    assert o["status"] == "assigned" and o["ambulance_id"] == "AMB-A"

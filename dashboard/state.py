@@ -21,6 +21,7 @@ STAGES = [
 ]
 TOPIC_STAGE = {t: t for t in STAGES}
 ACTIVE = {"assigned", "enroute", "reassigned"}
+NO_BRIEF = {"callback", "no_unit", "closed"}
 PREP = {
     "crash": "trauma bay and surgical team on standby, blood bank alerted",
     "rollover": "trauma bay, spinal precautions and extrication injuries expected",
@@ -162,7 +163,7 @@ class State:
             self.busy.add(amb)
             for p in order.get("prev_ambulances", []):
                 self.busy.discard(p)
-        elif order.get("status") == "arrived":
+        elif order.get("status") in ("arrived", "closed"):
             self.busy.discard(amb)
 
     def vehicle(self, m, enriched):
@@ -202,7 +203,7 @@ class State:
         new = {**old, **inc}
         new["timeline"] = {**old.get("timeline", {}), **{k: v for k, v in (inc.get("timeline") or {}).items() if v}}
         self.incidents[iid] = new
-        if new.get("order") and new["order"].get("status") != "callback":
+        if new.get("order") and new["order"].get("status") not in NO_BRIEF:
             self.briefs[iid] = brief_text(new)
         self.store.save(new)
         return new
@@ -221,7 +222,7 @@ class State:
         inc["order"] = o
         if o.get("confirmed_ts"):
             inc["timeline"] = {**(inc.get("timeline") or {}), "confirmed_ts": o["confirmed_ts"]}
-        if o.get("status") != "callback":
+        if o.get("status") not in NO_BRIEF:
             self.briefs[iid] = brief_text(inc)
         self.store.save(inc)
         return inc
