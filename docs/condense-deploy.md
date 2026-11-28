@@ -54,9 +54,9 @@ Only the 10 contract topics are used. Bad packets are logged and counted, not fo
 
 The workspace catalog (free plan, v3.0.0) lists only Scania, NATS and Data Simulator connectors and no prebuilt transforms, so
 HTTP Input, Geofence, Alerts, Split and KSQL are not available there. The deployed pipeline therefore uses the same image for every stage:
-`gh-normalizer`, `gh-detector` and `gh-dispatcher` run (screenshot: `docs/screenshots/condense_pipeline_running.jpg`), the dispatcher is set to
-`DISPATCH_INPUT=candidates` (no Split) and confirms stillness itself, and input comes from a fourth node cloned from `gh-normalizer` with
-`ROLE=simulator`, `SIM_SCENARIO=<s1..s5|all>`, writing straight to `wake-up-neo_.telemetry.raw`. Image version 1.0.4.
+`gh-normalizer`, `gh-detector`, `gh-dispatcher` and `gh-simulator` run (screenshot: `docs/screenshots/condense_pipeline_running.jpg`). The dispatcher is set to
+`DISPATCH_INPUT=candidates` (no Split) and confirms stillness itself. Input comes from the fourth node, `gh-simulator`, with
+`ROLE=simulator`, `SIM_SCENARIO=<s1..s5|all>`, writing straight to `wake-up-neo_.telemetry.raw`. Image version 1.0.6.
 
 ## Optional prebuilt stages (not available in this workspace)
 
@@ -66,11 +66,20 @@ and KSQL (`ksql/hotspots.sql`, writes `hotspots`; replace `PREFIX` with the team
 
 ## Condense end-to-end results
 
-Pending, not measured yet. To fill in after a run on Condense: offsets on `incidents.candidates` and `dispatch.orders` per scenario and impact to dispatch latency.
+Run on the four Condense nodes (image 1.0.6, `SIM_SCENARIO=all`, `SIM_SPEED=1`, 29 Nov 01:04 IST), read back from
+`wake-up-neo_.incidents.candidates` and `wake-up-neo_.dispatch.orders` in the Kafka portal. Impact time is the crash packet's
+event time; detected and dispatched are wall-clock stamps written by the detector and dispatcher nodes.
 
-| Scenario | dispatch.orders | impact -> dispatched |
-| --- | --- | --- |
-| s1..s5 | pending | pending |
+| Scenario | Outcome on dispatch.orders | impact -> detected | detected -> dispatched | impact -> dispatched |
+| --- | --- | --- | --- | --- |
+| s1 night truck crash | assigned AMB-108-05 + PCR-ECT-1, enroute 2 s later | 347 ms | 180 ms | 527 ms |
+| s2 route-deviation panic | assigned AMB-108-03 + PCR-MAR-1, enroute | 164 ms | 141 ms | 305 ms |
+| s3 accidental press | callback, no ambulance | - | - | - |
+| s4 bus crash, ambulance stuck | assigned AMB-108-06, reassigned to AMB-108-04 after 60 s without movement, enroute | 358 ms | 189 ms | 547 ms |
+| s5 pothole | no incident | - | - | - |
+
+Four candidates and no false dispatch over the run. An earlier run on image 1.0.5 gave 271 / 435 / 291 ms (s1 / s2 / s4)
+impact to dispatched; the spread between runs comes from broker round trips between the nodes.
 
 ## Local run and measured latency
 
@@ -92,4 +101,4 @@ Measured on the local stack at `--speed 1` (impact time is the simulated crash p
 | s4 bus crash, ambulance stuck | assigned, reassigned | 189 ms | 101 ms | 290 ms |
 | s5 pothole | no incident | - | - | - |
 
-Condense latencies will include broker and network hops between the four nodes; record them in the table above after the first run.
+Condense latencies include the broker hops between the four nodes (results above).

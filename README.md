@@ -2,6 +2,20 @@
 
 Real-time crash and panic response for Bengaluru buses, trucks and cabs: detect the incident from AIS-140 telemetry, filter false alarms, dispatch the nearest ambulance and trauma hospital in seconds, and show it all on a live control-room dashboard. The pipeline runs on Condense.
 
+## Judges: start here
+
+1. See it with no setup: `pip install -r dashboard/requirements.txt`, then `cd dashboard && python app.py --replay replay/sample.jsonl` and open http://localhost:8080 (demo buttons s1 to s5 jump to each scenario).
+2. Run the checks: `pip install -r pipeline/requirements.txt pytest`, then `python -m pytest -q tests` and `python scripts/scorecard.py` (in-process, no Kafka).
+3. Run the full pipeline locally: `scripts/run_local.sh all` (Docker), then `python scripts/check_e2e.py`. On Condense: [docs/condense-deploy.md](docs/condense-deploy.md).
+
+| | Status |
+|---|---|
+| Real | The pipeline code (normalizer, detector, dispatcher) running as four custom nodes on Condense; the dashboard, its Kafka consumer and the SOS page; the offline test suite and scorecard |
+| Simulated | All vehicle, ambulance and tracker data (AIS-140 style packets from `pipeline/gh/simulator.py`); hospital and police positions are approximate; "minutes saved" is a model |
+| Limits | Dispatcher state is in memory only, so a restarted dispatcher forgets open incidents |
+
+Docs: [contract and schemas](docs/event-schemas.md), [write-up](docs/writeup.md), [Condense deployment](docs/condense-deploy.md), [declarations](docs/declarations.md).
+
 ## The problem
 
 - India recorded about 1.72 lakh road deaths in 2023 (MoRTH).
@@ -53,7 +67,7 @@ Zone checks (black spots, hospital areas) and the stillness check run inside the
 
 ## Setup
 
-Local, no Condense (Docker): `scripts/run_local.sh all` starts Redpanda, creates the topics, runs normalizer, detector and dispatcher, then plays all five scenarios. For the dashboard on live topics: `docker compose --profile dashboard up -d dashboard`, then open http://localhost:8080. The passenger SOS page is http://localhost:8080/sos.html. Check the run with `python scripts/check_e2e.py --prefix <TOPIC_PREFIX>`.
+Local, no Condense (Docker): `scripts/run_local.sh all` starts Redpanda, creates the topics, runs normalizer, detector and dispatcher, then plays all five scenarios. For the dashboard on live topics: `docker compose --profile dashboard up -d dashboard`, then open http://localhost:8080. The passenger SOS page is http://localhost:8080/sos.html. Check the run with `python scripts/check_e2e.py --prefix <TOPIC_PREFIX>` (reads the last 15 minutes by default, `--window <seconds>` changes it; broker and SASL settings come from the same env variables as the pipeline). Packets the normalizer rejects are counted by reason (`bad_ts`, `future_ts`, `duplicate`, ...) and shown under `rejected` on its health endpoint.
 
 Dashboard alone with recorded data:
 ```
@@ -84,13 +98,15 @@ Measured against the simulator's ground truth: all five scenarios over the 30-ve
 | Incident precision (raised incidents that were real) | 1.00 |
 | Incident recall (real crashes and panics dispatched) | 1.00 |
 | Accidental panics filtered (callback, no ambulance) | 5 of 5 (100%) |
+| Raw tracker packets per incident raised (5 seeds, 40,615 packets, 20 incidents incl. 5 false alarms sent to callback) | about 2,000 to 1 |
 | Pothole spikes turned into incidents | 0 |
 | Incidents raised by background traffic | 0 |
 | Impact to dispatch, wall clock, local stack (s1 / s2 / s4) | 267 ms / 474 ms / 290 ms (see `docs/condense-deploy.md`) |
+| Impact to dispatch, wall clock, on the four Condense nodes (s1 / s2 / s4) | 527 ms / 305 ms / 547 ms; s3 callback only, s5 no incident (see `docs/condense-deploy.md`) |
 | Pipeline compute for the tick that dispatches, p50 / p95 | about 15-20 ms / 15-35 ms (in-process, no network or broker) |
 | Minutes saved per dispatched incident vs a 30 min phone call | 12 to 17 min (model, see write-up) |
 
-Condense end-to-end numbers are pending (not measured yet); they will go into `docs/condense-deploy.md`. The scenarios are the ones the thresholds were tuned on, so treat precision and recall as regression checks, not field accuracy.
+Condense end-to-end numbers, per scenario, are in `docs/condense-deploy.md`. The scenarios are the ones the thresholds were tuned on, so treat precision and recall as regression checks, not field accuracy.
 
 ## Data generator and the 5 scenarios
 
