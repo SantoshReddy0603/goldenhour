@@ -271,6 +271,7 @@ def kafka_sink():
         for p in packets:
             kafkaio.send(prod, topic, p["vehicle_reg"], p)
         prod.poll(0)
+    send.flush = lambda: prod.flush(10)
     return send
 
 
@@ -322,6 +323,8 @@ def main(argv=None):
         delay = wall0 + n / a.speed - time.time()
         if delay > 0:
             kafkaio.stop.wait(delay)
+    if hasattr(send, "flush"):
+        send.flush()
     if consumer:
         consumer.close()
     log.info("simulator done after %d s of simulated time", n)
