@@ -279,7 +279,7 @@ def orders_consumer():
     from . import kafkaio
     topic = config.env("ORDERS_TOPIC", "INPUT_TOPIC", default=config.topic("orders"))
     return kafkaio.make_consumer("simulator-orders", [topic], group=f"{config.group_id('sim')}-{int(time.time())}",
-                                 reset="latest")
+                                 reset="earliest")
 
 
 def main(argv=None):
@@ -289,7 +289,7 @@ def main(argv=None):
     ap.add_argument("--speed", type=float, default=float(config.env("SIM_SPEED", default="1")), help="time multiplier")
     ap.add_argument("--sink", choices=("kafka", "http"), default=config.env("SIM_SINK", default="kafka"))
     ap.add_argument("--url", default=config.env("CONDENSE_WEBHOOK_URL"))
-    ap.add_argument("--duration", type=int, default=int(config.env("SIM_DURATION", default="0")), help="seconds of simulated time, 0 = until stopped")
+    ap.add_argument("--duration", type=int, default=int(config.env("SIM_DURATION", default="0")), help="seconds of simulated time, 0 = until stopped (scenarios default to 900)")
     ap.add_argument("--no-background", action="store_true")
     ap.add_argument("--seed", type=int, default=7)
     a = ap.parse_args(argv)
@@ -304,8 +304,10 @@ def main(argv=None):
         send = http_sink(a.url, config.env("CONDENSE_WEBHOOK_TOKEN"))
     else:
         send = kafka_sink()
-    consumer = orders_consumer() if config.env("KAFKA_BOOTSTRAP", "KAFKA_BOOTSTRAP_SERVERS") else None
-    duration = a.duration or (0 if scen == ["background"] else 200)
+    # read from the start and skip older orders: a fresh group can join after the first order is sent
+    start_ms = int(time.time() * 1000)
+    consumer = orders_consumer() if a.sink == "kafka" else None
+    duration = a.duration or (0 if scen == ["background"] else 900)
     t0 = int(time.time() * 1000)
     wall0 = time.time()
     n = 0
@@ -315,7 +317,7 @@ def main(argv=None):
         n += 1
         if consumer:
             for m in consumer.consume(num_messages=50, timeout=0.01):
-                if not m.error():
+                if not m.error() and m.timestamp()[1] >= start_ms:
                     try:
                         sim.on_order(json.loads(m.value()))
                     except Exception:
