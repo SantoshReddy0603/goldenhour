@@ -74,3 +74,13 @@ def test_scorecard_is_perfect():
     assert m["background_incidents"] == 0 and m["pothole_incidents"] == 0
     assert m["events"] == 9 and m["compute_ms_p95"] < 1000
     assert m["packets"] > 1000 and m["incidents_total"] < m["packets"] / 100
+
+
+def test_holdout_unseen_events():
+    from holdout import holdout
+    m = holdout(seeds=range(101, 106))
+    assert m["crash_dispatched"] >= 0.9 * m["crash_total"]
+    assert m["panic_escalated"] == m["panic_total"]
+    assert m["accidental_callback"] == m["accidental_total"]
+    assert m["quiet_negatives"] == m["negatives_total"] and m["background_incidents"] == 0
+    assert m["crash_dispatch_ms_max"] < 3000
