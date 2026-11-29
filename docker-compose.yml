@@ -84,9 +84,12 @@ services:
       KAFKA_SECURITY_PROTOCOL: PLAINTEXT
     ports:
       - "${DASHBOARD_PORT:-8080}:8080"
+    volumes:
+      - dashboard_data:/app/data
     depends_on:
       topics:
         condition: service_completed_successfully
 
 volumes:
   dispatcher_state:
+  dashboard_data:

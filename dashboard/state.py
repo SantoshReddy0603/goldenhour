@@ -63,9 +63,13 @@ class Stats:
 
 class Store:
     def __init__(self, path):
-        self.db = sqlite3.connect(path, check_same_thread=False)
+        self.db = sqlite3.connect(path, check_same_thread=False, timeout=5.0)
         self.lock = threading.Lock()
         with self.lock:
+            self.db.execute("PRAGMA busy_timeout=5000")
+            if path != ":memory:":
+                self.db.execute("PRAGMA journal_mode=WAL")
+                self.db.execute("PRAGMA synchronous=NORMAL")
             self.db.execute(
                 "CREATE TABLE IF NOT EXISTS incidents (id TEXT PRIMARY KEY, ts INTEGER, body TEXT)"
             )

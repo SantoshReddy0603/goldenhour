@@ -842,6 +842,22 @@ def test_operator_request_schema_rejects_invalid_actions_and_identifiers():
         raise AssertionError(payload)
 
 
+
+def test_dashboard_sqlite_store_uses_wal_and_persists_incidents(tmp_path):
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "dashboard"))
+    from state import Store
+    path = tmp_path / "incidents.db"
+    store = Store(str(path))
+    assert store.db.execute("PRAGMA journal_mode").fetchone()[0].lower() == "wal"
+    record = {"incident_id": "INC-PERSIST", "timeline": {"detected_ts": NOW}, "severity": "critical"}
+    store.save(record)
+    store.db.close()
+    recovered = Store(str(path))
+    assert recovered.recent(10)[0]["incident_id"] == "INC-PERSIST"
+    recovered.db.close()
+
 def test_dashboard_history_rejects_out_of_range_limits():
     pytest.importorskip("confluent_kafka")
     import sys
