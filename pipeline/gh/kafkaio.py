@@ -163,7 +163,11 @@ def run(role, proc, in_topics, out_topics):
                         offsets[key] = max(offsets.get(key, 0), m.offset() + 1)
                     partitions = [TopicPartition(topic, partition, offset)
                                   for (topic, partition), offset in offsets.items()]
-                    consumer.commit(offsets=partitions, asynchronous=False)
+                    committed = consumer.commit(offsets=partitions, asynchronous=False)
+                    failed = [part for part in (committed or [])
+                              if getattr(part, "error", None) is not None]
+                    if failed:
+                        raise RuntimeError(f"Kafka offset commit failed: {failed[0].error}")
                 snapshot = None
         except KafkaException as e:
             if snapshot is not None:

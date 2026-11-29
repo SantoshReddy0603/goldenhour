@@ -635,6 +635,61 @@ def test_kafka_failed_output_restores_processor_state(monkeypatch):
     assert proc.count == 0
     assert Consumer.commits == 0
 
+
+def test_kafka_partition_commit_error_restores_processor_state(monkeypatch):
+    pytest.importorskip("confluent_kafka")
+    from gh import kafkaio
+
+    class Message:
+        def error(self): return None
+        def topic(self): return "raw"
+        def partition(self): return 0
+        def offset(self): return 12
+        def key(self): return b"V1"
+        def value(self): return b'{"sample": true}'
+
+    class PartitionResult:
+        error = RuntimeError("broker rejected offset commit")
+
+    class Consumer:
+        def consume(self, **kwargs): return [Message()]
+        def commit(self, offsets=None, asynchronous=True):
+            assert producer.flushed
+            kafkaio.stop.set()
+            return [PartitionResult()]
+        def close(self): pass
+
+    class Producer:
+        flushed = False
+        def produce(self, topic, value, key, on_delivery):
+            class Delivered:
+                def topic(self): return topic
+            on_delivery(None, Delivered())
+        def poll(self, timeout): pass
+        def flush(self, timeout):
+            self.flushed = True
+            return 0
+
+    class Processor:
+        def __init__(self): self.count = 0
+        def handle(self, topic, key, value, now):
+            self.count += 1
+            return [("clean", key, {"ok": True})]
+
+    producer = Producer()
+    consumer = Consumer()
+    proc = Processor()
+    monkeypatch.setattr(kafkaio, "make_consumer", lambda *a, **k: consumer)
+    monkeypatch.setattr(kafkaio, "make_producer", lambda *a, **k: producer)
+    monkeypatch.setattr(kafkaio, "install_signals", lambda: None)
+    kafkaio.stop.clear()
+    try:
+        kafkaio.run("test", proc, {"raw": "raw"}, {"clean": "clean"})
+    finally:
+        kafkaio.stop.clear()
+    assert proc.count == 0
+
+
 def test_simulator_consumes_orders_whenever_sink_is_kafka(monkeypatch):
     pytest.importorskip("confluent_kafka")
     from gh import simulator
