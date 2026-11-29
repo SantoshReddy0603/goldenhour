@@ -37,6 +37,11 @@ upper and lower case, and a few aliases are accepted.
 Only the 10 contract topics are used. Bad packets are logged and counted, not forwarded. Operator actions arrive as
 `{"kind":"operator",...}` on `telemetry.raw`, pass through the normalizer to `telemetry.clean`, and the dispatcher reads them there.
 
+Restart recovery: on start the dispatcher reads its own last 15 min of `dispatch.orders` back (from the record timestamps, up to the
+end offsets at that moment, without committing a group) and rebuilds open incidents and busy ambulances, so a pod restart neither
+drops an open incident nor sends a second ambulance when the candidate is redelivered. Needs an image newer than 1.0.6 on `gh-dispatcher`;
+the read-back itself was checked against the live `wake-up-neo_.dispatch.orders` topic (52 orders from the last hour in 0.7 s).
+
 ## Dockerfile expectations
 
 - Context is the repo root; the image copies `pipeline/gh` and `data` only (see `.dockerignore`).

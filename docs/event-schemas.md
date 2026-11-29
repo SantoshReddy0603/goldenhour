@@ -94,6 +94,7 @@ confidence and stamp `timeline.confirmed_ts`. Not written on Condense: the dispa
 ```
 Extra optional fields the dispatcher adds: `vehicle_id`, `type`, `lat`, `lon` (incident), `confirmed_ts` (stillness confirmation,
 null until then; a later order with the same status carries it, so `dispatched_ts` is non-decreasing per incident),
+`severity` and `impact_ts` (copied from the incident, so the topic is a complete changelog: a restarted dispatcher reads its own last 15 min of orders back and rebuilds open incidents and busy ambulances),
 `police` inside `notify` on every dispatch order (callback orders notify only the control room). Raw/clean packets may carry `sim_hour` (simulation only, drives the night rule).
 `status`: assigned | enroute | reassigned | arrived | callback (false alarm: operator calls driver, no ambulance) | no_unit (critical incident, no free ambulance yet; `ambulance_id`, `distance_km` and `eta_s` are null, sent once and a normal order follows when a unit frees up) | closed (ambulance was enroute for 10 min without reaching the scene; the unit is released and the incident closed).
 The dispatcher reads `incidents.review` only to emit `callback` for false_alarm and to act on operator approve/dismiss.

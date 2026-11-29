@@ -15,7 +15,7 @@ Measured: on the four live Condense nodes, the first order on `dispatch.orders` 
 |---|---|
 | Real | The pipeline code (normalizer, detector, dispatcher) running as four custom nodes on Condense; the dashboard, its Kafka consumer and the SOS page; the offline test suite and scorecard |
 | Simulated | All vehicle, ambulance and tracker data (AIS-140 style packets from `pipeline/gh/simulator.py`); hospital and police positions are approximate; "minutes saved" is a model |
-| Limits | Dispatcher state is in memory only, so a restarted dispatcher forgets open incidents |
+| Limits | Normalizer and detector windows are in memory (a few seconds of history, rebuilt from the next packets). The dispatcher's open incidents survive a restart: on start it reads its own last 15 min of `dispatch.orders` back and rebuilds them (`tests/test_units.py`, checked against the live Condense topic: 52 orders read back in 0.7 s) |
 
 Docs: [contract and schemas](docs/event-schemas.md), [write-up](docs/writeup.md), [Condense deployment](docs/condense-deploy.md), [declarations](docs/declarations.md).
 
@@ -31,8 +31,11 @@ Docs: [contract and schemas](docs/event-schemas.md), [write-up](docs/writeup.md)
 - Detects crashes (g-force plus sudden speed drop) and rollovers (tilt) from raw tracker packets, and ignores potholes.
 - Scores panic presses (moving or stopped, off route, night, repeated press, tamper) into critical, review or false alarm.
 - Dispatches the nearest free ambulance and a trauma hospital, re-assigns if the ambulance does not move for 60 s.
+- When there are more critical incidents than free ambulances, the next free unit goes to the incident with the most people on board (a 38-seat bus before a 2-person truck), then the oldest.
+- Survives a dispatcher restart: it reads its own recent `dispatch.orders` back and rebuilds open incidents and busy ambulances.
 - Operator can approve or dismiss review incidents. Passenger SOS page sends an alert from a phone.
 - Dashboard shows the map, incident timeline (impact, detected, confirmed, dispatched), hospital pre-alerts and live pipeline health.
+- Coverage map: every accident black spot is ringed green, amber or red by how fast the nearest free ambulance can reach it, so the control room sees where the next crash would wait longest.
 
 ![Architecture](docs/architecture.png)
 
@@ -55,8 +58,8 @@ Zone checks (black spots, hospital areas) and the stillness check run inside the
 |---|---|
 | Use of Condense (30) | Four custom Transform nodes on one image, topic table above, measured end-to-end and per-node latency on Condense in [docs/condense-deploy.md](docs/condense-deploy.md) (raw rows in `docs/evidence/condense_hops.json`), screenshot `docs/screenshots/condense_pipeline_running.jpg` |
 | Mobility impact (25) | Problem figures above, minutes-saved card on the dashboard, [docs/writeup.md](docs/writeup.md) |
-| Technical completeness (20) | Tests in `tests/`, scorecard on the tuned scenarios plus a held-out check on unseen randomised events with packet loss (`scripts/holdout.py`), throughput bench (`scripts/bench.py`), local compose, retry and reconnect in every Kafka client |
-| Innovation (15) | False-alarm triage of panic presses, stuck-ambulance re-assignment, hospital pre-alert |
+| Technical completeness (20) | Tests in `tests/`, scorecard on the tuned scenarios plus a held-out check on unseen randomised events with packet loss (`scripts/holdout.py`), throughput bench (`scripts/bench.py`), local compose, retry and reconnect in every Kafka client, dispatcher restart recovery from `dispatch.orders` |
+| Innovation (15) | False-alarm triage of panic presses, stuck-ambulance re-assignment, people-on-board priority when ambulances run short, hospital pre-alert, live golden-hour coverage map (each black spot coloured by the ETA of the nearest free ambulance, turning red the moment that unit is dispatched) |
 | Presentation (10) | Replay dashboard, demo buttons, [docs/video-script.md](docs/video-script.md) |
 
 ## Repo layout
@@ -111,6 +114,7 @@ Measured against the simulator's ground truth: all five scenarios over the 30-ve
 | Throughput, all three stages on one core, no broker | about 2,800 packets/s (about 2,800 vehicles at 1 Hz), 0.35 ms per packet (`python scripts/bench.py`) |
 | Pipeline compute for the tick that dispatches, p50 / p95 | about 15-20 ms / 15-35 ms (in-process, no network or broker) |
 | Minutes saved per dispatched incident vs a 30 min phone call | 12 to 17 min (model, see write-up) |
+| Golden-hour coverage: black spots a free ambulance reaches within 10 min (replay start / after S1 dispatch) | 1 of 4 / 1 of 4; NH44-07 goes from 14 min (amber) to red once AMB-108-05 is busy |
 
 Condense end-to-end numbers, per scenario, are in `docs/condense-deploy.md`. The scenarios above are the ones the thresholds were tuned on, so they are regression checks. The held-out check (`python scripts/holdout.py`, also asserted in `tests/test_scenarios.py`) uses events the thresholds never saw: 10 unseen seeds, crashes anywhere on any route at 30 to 80 km/h and 4.5 to 9 g, rollovers, three panic patterns, accidental presses, potholes and hard braking, with 2% of packets dropped, 2% duplicated and 2% late.
 
