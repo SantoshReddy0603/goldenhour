@@ -718,7 +718,7 @@ def test_simulator_consumes_orders_whenever_sink_is_kafka(monkeypatch):
     assert made == [1]
 
 
-def test_sos_endpoint_rejects_markup_in_vehicle_reg():
+def test_sos_endpoint_rejects_markup_and_non_finite_coordinates():
     pytest.importorskip("confluent_kafka")
     import sys
     from pathlib import Path
@@ -726,12 +726,31 @@ def test_sos_endpoint_rejects_markup_in_vehicle_reg():
     from pydantic import ValidationError
     from app import Sos
     assert Sos(vehicle_reg="KA01AB1234", lat=12.9, lon=77.6).vehicle_reg == "KA01AB1234"
-    for bad in ('<img src=x onerror=alert(1)>', 'A' * 40, "KA'01"):
+    for bad in ('<img src=x onerror=alert(1)>', 'A' * 40, "KA'01", "   "):
         try:
             Sos(vehicle_reg=bad, lat=12.9, lon=77.6)
         except ValidationError:
             continue
         raise AssertionError(bad)
+    for lat, lon in ((float("nan"), 77.6), (12.9, float("inf")), (float("-inf"), 77.6)):
+        try:
+            Sos(vehicle_reg="KA01AB1234", lat=lat, lon=lon)
+        except ValidationError:
+            continue
+        raise AssertionError((lat, lon))
+
+
+def test_dashboard_history_rejects_out_of_range_limits():
+    pytest.importorskip("confluent_kafka")
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "dashboard"))
+    from fastapi.testclient import TestClient
+    from app import app
+    client = TestClient(app)
+    assert client.get("/api/history?limit=0").status_code == 422
+    assert client.get("/api/history?limit=-1").status_code == 422
+    assert client.get("/api/history?limit=501").status_code == 422
 
 
 def test_dashboard_escapes_ids_in_map_tooltips():
