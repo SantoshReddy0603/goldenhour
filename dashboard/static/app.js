@@ -361,10 +361,27 @@ function refresh() {
   });
 }
 
+let socket = null;
+let reconnectDelay = 1000;
+let reconnectTimer = null;
+
 function connect() {
+  if (socket && (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING)) return;
   const ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws`);
+  socket = ws;
+  ws.onopen = () => {
+    reconnectDelay = 1000;
+    if (reconnectTimer !== null) clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  };
   ws.onmessage = (ev) => {
-    const m = JSON.parse(ev.data);
+    let m;
+    try {
+      m = JSON.parse(ev.data);
+    } catch (err) {
+      console.warn("Ignoring malformed dashboard WebSocket message", err);
+      return;
+    }
     if (m.t === "snap") {
       m.vehicles.forEach(updateVehicle);
       incs.clear();
@@ -393,11 +410,26 @@ function connect() {
     }
     refresh();
   };
+  ws.onerror = () => ws.close();
   ws.onclose = () => {
+    if (socket === ws) socket = null;
     $("mode").textContent = "reconnecting";
-    setTimeout(connect, 2000);
+    if (reconnectTimer !== null) return;
+    const delay = reconnectDelay;
+    reconnectDelay = Math.min(reconnectDelay * 2, 30000);
+    const jitter = Math.random() * Math.min(delay * 0.2, 1000);
+    reconnectTimer = setTimeout(() => {
+      reconnectTimer = null;
+      connect();
+    }, delay + jitter);
   };
 }
+
+window.addEventListener("online", () => {
+  if (reconnectTimer !== null) clearTimeout(reconnectTimer);
+  reconnectTimer = null;
+  if (!socket || socket.readyState === WebSocket.CLOSED) connect();
+});
 
 setInterval(() => {
   $("clock").textContent = new Date().toLocaleTimeString();

@@ -830,6 +830,17 @@ def test_dashboard_history_rejects_out_of_range_limits():
     assert client.get("/api/history?limit=501").status_code == 422
 
 
+
+def test_dashboard_websocket_reconnect_uses_backoff_and_guards_bad_messages():
+    from pathlib import Path
+    js = (Path(__file__).resolve().parents[1] / "dashboard" / "static" / "app.js").read_text()
+    assert "reconnectDelay = Math.min(reconnectDelay * 2, 30000)" in js
+    assert "Math.random() * Math.min(delay * 0.2, 1000)" in js
+    assert "Ignoring malformed dashboard WebSocket message" in js
+    assert 'window.addEventListener("online"' in js
+    assert "socket.readyState === WebSocket.CONNECTING" in js
+
+
 def test_dashboard_escapes_ids_in_map_tooltips():
     import re
     from pathlib import Path
