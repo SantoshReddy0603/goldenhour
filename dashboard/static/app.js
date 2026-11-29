@@ -18,7 +18,7 @@ let knownCards = new Set();
 let lastFeed = "";
 
 /* ---------- map ---------- */
-const map = L.map("map", { zoomControl: true }).setView([12.92, 77.60], 12);
+const map = L.map("map", { zoomControl: true, zoomSnap: 0.5 }).setView([12.92, 77.60], 12);
 L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
   maxZoom: 18,
   attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
@@ -44,11 +44,15 @@ function vehIcon(v) {
   });
 }
 
+const spots = new Map(); // black spot id -> circle
 function drawPlaces() {
   places.black_spots.forEach((b) => {
-    L.circle([b.lat, b.lon], { radius: b.radius_m, color: "#ff4d4f", weight: 1.5, dashArray: "6 5", fillColor: "#ff4d4f", fillOpacity: 0.12 })
+    const c = L.circle([b.lat, b.lon], { radius: b.radius_m, color: "#ff4d4f", weight: 1.5, dashArray: "6 5", fillColor: "#ff4d4f", fillOpacity: 0.12 })
       .bindTooltip(`Black spot ${esc(b.id)}: ${esc(b.name)}`)
       .addTo(map);
+    // fixed-size ring so the coverage colour stays visible at city zoom
+    const ring = L.circleMarker([b.lat, b.lon], { radius: 15, color: "#ff4d4f", weight: 4, fill: true, fillOpacity: 0.2 }).addTo(map);
+    spots.set(b.id, [c, ring]);
   });
   places.hospitals.forEach((h) => {
     L.marker([h.lat, h.lon], {
@@ -57,6 +61,35 @@ function drawPlaces() {
       .bindTooltip(`${esc(h.name)}${h.trauma ? ", trauma" : ""}`)
       .addTo(map);
   });
+}
+
+/* ---------- golden-hour coverage: nearest free ambulance per black spot ---------- */
+// Same ETA model as Dispatcher._emit (pipeline/gh/dispatcher.py): straight line x ROAD_FACTOR 1.4 at AVG_KMPH 35.
+const haversineM = (a1, o1, a2, o2) => {
+  const r = Math.PI / 180, h = Math.sin(((a2 - a1) * r) / 2) ** 2 + Math.cos(a1 * r) * Math.cos(a2 * r) * Math.sin(((o2 - o1) * r) / 2) ** 2;
+  return 2 * 6371000 * Math.asin(Math.sqrt(h));
+};
+const etaMin = (a, b) => (haversineM(a.lat, a.lon, b.lat, b.lon) * 1.4) / 1000 / 35 * 60;
+function renderCoverage() {
+  const free = [...veh.values()].filter((v) => v.type === "ambulance" && !v.busy);
+  let ok = 0;
+  places.black_spots.forEach((b) => {
+    const layers = spots.get(b.id);
+    if (!layers) return;
+    let best = null;
+    free.forEach((a) => {
+      const m = etaMin(a, b);
+      if (!best || m < best.m) best = { id: a.id, m };
+    });
+    const col = !best ? "#ff4d4f" : best.m <= 10 ? "#3ddc84" : best.m <= 20 ? "#f5a524" : "#ff4d4f";
+    if (best && best.m <= 10) ok++;
+    const tip = `Black spot ${esc(b.id)} ${esc(b.name)}: ${best ? `nearest free ambulance ${esc(best.id)}, about ${Math.ceil(best.m)} min` : "no free ambulance"}`;
+    layers.forEach((l) => {
+      l.setStyle({ color: col, fillColor: col });
+      l.getTooltip() ? l.setTooltipContent(tip) : l.bindTooltip(tip);
+    });
+  });
+  $("k-cov").textContent = places.black_spots.length ? `${ok} / ${places.black_spots.length}` : "-";
 }
 
 function updateVehicle(v) {
@@ -455,6 +488,7 @@ function seekStatic(name) {
 
 setInterval(() => {
   $("clock").textContent = new Date().toLocaleTimeString();
+  renderCoverage();
   drawLines();
   document.querySelectorAll(".etal").forEach((e) => (e.textContent = etaTxt(etaLeft(e.dataset.id))));
 }, 1000);
@@ -465,5 +499,8 @@ fetch("places.json")
   .then((p) => {
     places = p;
     drawPlaces();
+    const pts = [...places.black_spots, ...places.hospitals].map((x) => [x.lat, x.lon]);
+    if (pts.length) map.fitBounds(pts, { padding: [24, 24] });
+    renderCoverage();
   })
   .finally(connect);
