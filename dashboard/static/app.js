@@ -274,7 +274,9 @@ function renderKpis() {
 
 /* ---------- history ---------- */
 async function loadHistory() {
-  const rows = await (await fetch("/api/history?limit=100")).json();
+  const rows = STATIC
+    ? [...incs.values()].sort((a, b) => detected(b) - detected(a))
+    : await (await fetch("/api/history?limit=100")).json();
   const body = rows
     .map((i) => {
       const o = i.order;
@@ -299,6 +301,7 @@ $("feed").addEventListener("click", async (e) => {
   const b = e.target.closest("button[data-a]");
   if (b) {
     e.stopPropagation();
+    if (STATIC) return flash("offline recording: operator actions need the backend");
     await fetch("/api/operator", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: b.dataset.a, incident_id: b.dataset.id }) });
     return;
   }
@@ -311,15 +314,20 @@ $("feed").addEventListener("click", async (e) => {
 $("demo").addEventListener("click", async (e) => {
   const b = e.target.closest("button[data-s]");
   if (!b) return;
+  if (STATIC) return seekStatic(b.dataset.s);
   const r = await fetch("/api/scenario", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: b.dataset.s }) });
   const j = await r.json().catch(() => ({}));
-  $("demo-msg").textContent = !r.ok ? j.detail || "failed" : j.mode === "live" ? `running (${j.seconds} s)` : "jumped in replay";
-  setTimeout(() => ($("demo-msg").textContent = ""), 6000);
+  flash(!r.ok ? j.detail || "failed" : j.mode === "live" ? `running (${j.seconds} s)` : "jumped in replay");
 });
+function flash(t) {
+  $("demo-msg").textContent = t;
+  setTimeout(() => ($("demo-msg").textContent = ""), 6000);
+}
 
 /* ---------- offline scorecard (scripts/scorecard.py) ---------- */
 fetch("scorecard.json")
   .then((r) => (r.ok ? r.json() : null))
+  .catch(() => loadStatic().then((d) => d.scorecard))
   .then((m) => {
     if (!m) return;
     $("score").textContent = `Offline test, ${m.events} real events vs simulator truth: precision ${m.precision.toFixed(2)}, recall ${m.recall.toFixed(2)}, false alarms suppressed ${Math.round(m.false_alarm_suppression * 100)}%, background incidents ${m.background_incidents}, pipeline compute p95 ${Math.round(m.compute_ms_p95)} ms`;
@@ -361,10 +369,7 @@ function refresh() {
   });
 }
 
-function connect() {
-  const ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws`);
-  ws.onmessage = (ev) => {
-    const m = JSON.parse(ev.data);
+function onMessage(m) {
     if (m.t === "snap") {
       m.vehicles.forEach(updateVehicle);
       incs.clear();
@@ -376,8 +381,8 @@ function connect() {
       m.incidents.forEach(upsertIncident);
       Object.assign(briefs, m.briefs);
       filtered = m.filtered;
-      mode = m.mode;
-      $("mode").textContent = m.mode;
+      mode = STATIC ? "offline recording" : m.mode;
+      $("mode").textContent = mode;
       $("demo-label").textContent = m.mode === "live" ? "Demo: run scenario" : "Demo: jump to scenario";
       $("mode").className = "pill " + (m.mode === "live" ? "live" : "replay");
     } else if (m.t === "veh") {
@@ -392,11 +397,60 @@ function connect() {
       $("mode").textContent = m.kafka === "reconnecting" ? "kafka reconnecting" : mode;
     }
     refresh();
-  };
+}
+
+let everOpened = false;
+function connect() {
+  if (location.protocol === "file:") return loadStatic().then(playStatic);
+  const ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws`);
+  ws.onopen = () => (everOpened = true);
+  ws.onmessage = (ev) => onMessage(JSON.parse(ev.data));
   ws.onclose = () => {
+    // no backend behind this page at all (static host): play the bundled recording instead
+    if (!everOpened) return loadStatic().then(playStatic, () => setTimeout(connect, 2000));
     $("mode").textContent = "reconnecting";
     setTimeout(connect, 2000);
   };
+}
+
+/* ---------- offline recording (tools/make_static.py) for a page with no backend ---------- */
+let STATIC = null;
+function loadStatic() {
+  if (window.GH_STATIC) return Promise.resolve(window.GH_STATIC);
+  return new Promise((ok, fail) => {
+    const s = document.createElement("script");
+    s.src = "replay_static.js";
+    s.onload = () => (window.GH_STATIC ? ok(window.GH_STATIC) : fail());
+    s.onerror = fail;
+    document.head.appendChild(s);
+  });
+}
+function playStatic(rec) {
+  if (STATIC) return;
+  STATIC = { rec, idx: 0, t0: 0 };
+  const lo = rec.recorded_ms - 864e5, hi = rec.recorded_ms + 864e5;
+  // timestamps in the recording are moved to now, so clocks, ages and ETAs read as live
+  const shift = (v, d) =>
+    typeof v === "number" ? (v > lo && v < hi ? v + d : v)
+    : Array.isArray(v) ? v.map((x) => shift(x, d))
+    : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, shift(x, d)]))
+    : v;
+  seekStatic(null);
+  setInterval(() => {
+    const st = STATIC, msgs = st.rec.msgs, now = Date.now();
+    while (st.idx < msgs.length && st.t0 + msgs[st.idx][0] <= now) onMessage(shift(msgs[st.idx++][1], st.t0 - st.rec.recorded_ms));
+    if (st.idx >= msgs.length) {
+      st.idx = 0;
+      st.t0 = now + 3000;
+    }
+  }, 100);
+}
+function seekStatic(name) {
+  const st = STATIC, msgs = st.rec.msgs;
+  const at = name ? st.rec.seek[name] || 0 : 0;
+  st.idx = Math.max(0, msgs.findIndex((x) => x[0] >= at));
+  st.t0 = Date.now() - msgs[st.idx][0];
+  if (name) flash("jumped in recording");
 }
 
 setInterval(() => {
@@ -407,6 +461,7 @@ setInterval(() => {
 
 fetch("places.json")
   .then((r) => r.json())
+  .catch(() => loadStatic().then((d) => d.places))
   .then((p) => {
     places = p;
     drawPlaces();
