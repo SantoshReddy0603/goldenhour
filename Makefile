@@ -1,4 +1,4 @@
-PY ?= $(HOME)/.venvs/goldenhour/bin/python
+PY ?= python3
 
 .PHONY: test up demo check down
 test:
