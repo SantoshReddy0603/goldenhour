@@ -11,7 +11,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
-from confluent_kafka import Consumer, KafkaException, Producer
+from confluent_kafka import Consumer, KafkaException, Producer, TopicPartition
 
 from . import config
 
@@ -61,6 +61,50 @@ def _delivered(err, msg):
         log.error("delivery failed %s: %s", msg.topic(), err)
 
 
+def read_back(role, topic, since_ms, timeout=20.0):
+    """Every JSON value written to topic since since_ms, up to the end offsets seen now (no group commits)."""
+    conf = config.kafka_conf(role)
+    conf.update({"group.id": f"{config.group_id(role)}-restore", "enable.auto.commit": False})
+    c = Consumer(conf)
+    out = []
+    try:
+        parts = c.list_topics(topic, timeout=10).topics[topic].partitions
+        start = c.offsets_for_times([TopicPartition(topic, p, since_ms) for p in parts], 10)
+        end = {p: c.get_watermark_offsets(TopicPartition(topic, p), timeout=10)[1] for p in parts}
+        todo = {tp.partition for tp in start if 0 <= tp.offset < end[tp.partition]}
+        c.assign([tp for tp in start if tp.partition in todo])
+        deadline = time.time() + timeout
+        while todo and time.time() < deadline:
+            m = c.poll(0.5)
+            if m is None or m.error() or m.offset() >= end[m.partition()]:
+                continue
+            if m.offset() >= end[m.partition()] - 1:
+                todo.discard(m.partition())
+            try:
+                out.append((m.timestamp()[1], json.loads(m.value())))
+            except ValueError:
+                pass
+    finally:
+        c.close()
+    return [v for _, v in sorted(out, key=lambda x: x[0])]
+
+
+def restore(role, proc, out_topics, window_ms=900000):
+    """A restarted dispatcher rebuilds its open incidents and busy ambulances from its own recent orders."""
+    if not hasattr(proc, "restore") or "orders" not in out_topics:
+        return
+    try:
+        orders = read_back(role, out_topics["orders"], now_ms() - window_ms)
+    except Exception as e:
+        log.warning("restore skipped: %s", e)
+        return
+    for o in orders:
+        if isinstance(o, dict):
+            proc.restore(o)
+    open_inc = sum(1 for r in proc.inc.values() if not r["closed"])
+    log.info("restored %d orders from %s: %d open incidents", len(orders), out_topics["orders"], open_inc)
+
+
 class Health:
     def __init__(self, port):
         self.stats = {"in": 0, "out": 0, "errors": 0}
@@ -91,6 +135,7 @@ def run(role, proc, in_topics, out_topics):
     if hasattr(proc, "dropped"):
         health.stats["rejected"] = proc.dropped  # rejected packets by reason, live view of the normalizer's counters
     by_full = {v: k for k, v in in_topics.items()}
+    restore(role, proc, out_topics)
     backoff = 1.0
     while not stop.is_set():
         consumer = producer = None

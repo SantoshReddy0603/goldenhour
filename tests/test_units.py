@@ -510,3 +510,70 @@ def test_dashboard_escapes_ids_in_map_tooltips():
     for call in re.findall(r"bindTooltip\(`([^`]*)`", js):
         for ref in re.findall(r"\$\{([^}]*)\}", call):
             assert ref.startswith("esc(") or "Math." in ref or ref in ("eta", "h.trauma ? \", trauma\" : \"\""), ref
+
+
+def test_dispatcher_restart_rebuilds_state_from_its_orders():
+    d = dispatcher_with_ambs()
+    log = [o[2] for o in d.on_incident(incident(), NOW)]
+    log += [o[2] for o in d.on_incident(incident("INC-X-2", sev="false_alarm", typ="panic"), NOW)]
+    assert [o["status"] for o in log] == ["assigned", "callback"]
+
+    d2 = dispatcher_with_ambs()  # restarted process: telemetry again, orders read back from dispatch.orders
+    d2.on_telemetry(amb_pkt("AMB-C", 12.96, 77.61, NOW))
+    for o in log:
+        d2.restore(o)
+    assert d2.on_incident(incident(), NOW + 1000) == []  # redelivered candidate: no second ambulance
+    assert d2.ambs["AMB-A"]["busy"] and not d2.ambs["AMB-C"]["busy"]
+    new = d2.on_incident(incident("INC-X-3"), NOW + 1000)[0][2]
+    assert new["ambulance_id"] == "AMB-C"  # AMB-A is still out on INC-X-1
+    out = []
+    for s in range(1, 70):  # AMB-A never moves after the restart: still re-assigned after 60 s
+        t = NOW + s * 1000
+        for aid, lat, lon in (("AMB-A", 12.951, 77.601), ("AMB-B", 13.05, 77.70), ("AMB-C", 12.96, 77.61)):
+            d2.on_telemetry(amb_pkt(aid, lat, lon, t))
+        out += [o[2] for o in d2.tick(t) if o[1] == "INC-X-1"]
+    assert out and out[0]["status"] == "reassigned" and out[0]["ambulance_id"] == "AMB-B"
+
+
+def test_dispatcher_restore_dismissed_incident_frees_ambulance():
+    d = dispatcher_with_ambs()
+    log = [o[2] for o in d.on_incident(incident(), NOW)]
+    log += [o[2] for o in d.on_control({"action": "dismiss", "incident_id": "INC-X-1"}, NOW + 1000)]
+    d2 = dispatcher_with_ambs()
+    for o in log:
+        d2.restore(o)
+    assert d2.inc["INC-X-1"]["closed"] and not d2.ambs["AMB-A"]["busy"]
+    assert d2.on_incident(incident("INC-X-5"), NOW + 2000)[0][2]["ambulance_id"] == "AMB-A"
+
+
+def test_dispatcher_shortage_serves_most_people_first():
+    d = Dispatcher()
+    d.on_telemetry({"vehicle_id": "X", "vehicle_type": "bus", "ts": NOW, "lat": 12.95, "lon": 77.6, "speed_kmph": 0.0})
+    for n, (iid, occ) in enumerate((("INC-TRUCK", 2), ("INC-BUS", 38), ("INC-CAB", 4))):
+        inc = incident(iid)
+        inc["occupants_est"] = occ
+        inc["timeline"]["impact_ts"] = NOW + n
+        assert d.on_incident(inc, NOW + 10)[0][2]["status"] == "no_unit"
+    got = []
+    for k, aid in enumerate(("AMB-1", "AMB-2", "AMB-3")):  # one unit frees up at a time
+        t = NOW + 1000 * (k + 1)
+        d.on_telemetry(amb_pkt(aid, 12.951, 77.601, t))
+        got += [(o[1], o[2]["reason"]) for o in d.tick(t) if o[2]["status"] == "assigned"]
+    assert [g[0] for g in got] == ["INC-BUS", "INC-CAB", "INC-TRUCK"]
+    assert "first of 3 waiting by people on board (38)" in got[0][1]
+
+
+def test_dispatcher_restore_follows_reassignment():
+    d = dispatcher_with_ambs()
+    log = [o[2] for o in d.on_incident(incident(), NOW)]
+    for s in range(1, 70):
+        t = NOW + s * 1000
+        d.on_telemetry(amb_pkt("AMB-A", 12.951, 77.601, t))
+        d.on_telemetry(amb_pkt("AMB-B", 13.05, 77.70, t))
+        log += [o[2] for o in d.tick(t)]
+    assert [o["status"] for o in log][:2] == ["assigned", "reassigned"]
+    d2 = dispatcher_with_ambs()
+    for o in log:
+        d2.restore(o)
+    assert d2.inc["INC-X-1"]["amb"] == "AMB-B" and d2.ambs["AMB-B"]["busy"]
+    assert not d2.ambs["AMB-A"]["busy"]
