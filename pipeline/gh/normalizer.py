@@ -184,7 +184,8 @@ class Normalizer:
             return None, "bad_tilt"
         seq = _find(flat, "seq")
         seq = int(_num(seq)) if _num(seq) is not None else ts
-        panic = bool(r.get("emergency_status")) or r.get("packet_type") == "EA" or kind == "sos-app"
+        # Tracker flags may arrive as strings; bool("0") is True, so parse explicitly.
+        panic = _flag(r.get("emergency_status")) or r.get("packet_type") == "EA" or kind == "sos-app"
         ptype = r.get("packet_type") or ("EA" if kind == "sos-app" else "NR")
         ign = _find(flat, "ignition")
         pkt = {
@@ -200,7 +201,7 @@ class Normalizer:
             "speed_kmph": speed,
             "heading_deg": _num(_find(flat, "heading")),
             "ignition": _flag(ign) if ign is not None else True,
-            "main_power": _flag(r["main_pwr"]) if "main_pwr" in r else True,
+            "main_power": _flag(r.get("main_pwr", r.get("main_power"))) if r.get("main_pwr", r.get("main_power")) is not None else True,
             "panic": panic,
             "accel_g": {"x": acc["ax"], "y": acc["ay"], "z": acc["az"]},
             "tilt_deg": tilt,

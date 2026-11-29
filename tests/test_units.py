@@ -75,6 +75,14 @@ def test_normalizer_dlq_reasons():
         assert n.dropped[reason] == before + 1
 
 
+def test_normalizer_parses_string_emergency_and_power_flags():
+    n = Normalizer()
+    off = n.process(raw(1, emergency_status="0", main_pwr="0"), NOW)[0][2]
+    on = n.process(raw(2, emergency_status="1", main_power="1", main_pwr=None), NOW)[0][2]
+    assert off["panic"] is False and off["main_power"] is False
+    assert on["panic"] is True and on["main_power"] is True
+
+
 def test_normalizer_sos_app_packet():
     out = Normalizer().process({"src": "sos-app", "vehicle_reg": "KA01F4521", "lat": 12.93, "lon": 77.62,
                                 "device_ts": NOW, "note": "driver unwell"}, NOW)
