@@ -367,6 +367,14 @@ fetch("scorecard.json")
   })
   .catch(() => {});
 
+/* ---------- naive rule vs pipeline on the held-out stream (scripts/holdout.py --dashboard) ---------- */
+if (window.HOLDOUT) {
+  const h = window.HOLDOUT;
+  $("naive").textContent = `Naive g>4 rule: ${h.naive_false} false ambulances · GoldenHour: ${h.false}`;
+  $("naive").title = `${h.runs} unseen seeds, same packets. Naive rule (ambulance on any packet over 4 g or any panic press): ${h.naive_crash}/${h.crash_total} crashes, ${h.naive_panic}/${h.panic_total} panics, ${h.naive_false} false ambulances. GoldenHour: ${h.crash}/${h.crash_total} crashes, ${h.panic}/${h.panic_total} panics, ${h.false} false ambulances.`;
+  $("k-fa").parentElement.dataset.tip += ` On the held-out stream a naive g>4 rule sends ${h.naive_false} false ambulances; GoldenHour sends ${h.false}.`;
+}
+
 /* ---------- pipeline health ---------- */
 const STAGES = [
   ["telemetry.raw", "simulator"], ["telemetry.clean", "normalizer"], ["geofence.events", "detector (optional)"],

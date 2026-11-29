@@ -84,3 +84,10 @@ def test_holdout_unseen_events():
     assert m["accidental_callback"] == m["accidental_total"]
     assert m["quiet_negatives"] == m["negatives_total"] and m["background_incidents"] == 0
     assert m["crash_dispatch_ms_max"] < 3000
+
+
+def test_naive_rule_sends_more_false_ambulances():
+    from holdout import holdout
+    m = holdout(seeds=[101, 102])
+    assert m["naive"]["false"] > m["false_ambulances"] == 0
+    assert m["naive"]["panic"] >= m["panic_escalated"] >= 1

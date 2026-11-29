@@ -127,6 +127,14 @@ Condense end-to-end numbers, per scenario, are in `docs/condense-deploy.md`. The
 | Incidents from background traffic | 0 |
 | Slowest crash impact to dispatch | 2 s (simulated time) |
 
+Naive rule vs GoldenHour on the same held-out packets (naive: send an ambulance on any packet over 4 g or any panic press; `python scripts/holdout.py`, shown in the dashboard footer):
+
+| Held-out (10 seeds) | Naive g>4 rule | GoldenHour |
+|---|---|---|
+| Crashes and rollovers caught | 29 of 40 | 39 of 40 |
+| Genuine panics caught | 20 of 20 | 20 of 20 |
+| False ambulances (potholes, hard brakes, accidental presses) | 35 | 0 |
+
 It is still synthetic data, not field accuracy.
 
 ## Data generator and the 5 scenarios

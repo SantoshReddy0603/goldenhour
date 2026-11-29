@@ -114,3 +114,5 @@ footer{display:flex;align-items:center;justify-content:center;gap:24px;font-size
 .reassigned{font-size:13px;margin-top:5px}.reassigned b{color:var(--green)}
 .saved{font-size:13px;margin-top:3px;color:var(--green)}
 @media (max-width:1400px){#demo-label{display:none}}
+footer #naive{white-space:nowrap;color:var(--text);flex:none}
+footer{gap:14px;padding:0 8px}

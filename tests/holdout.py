@@ -125,11 +125,33 @@ def outcome(r, vid):
     return best
 
 
+def naive_tap(f, fired):
+    """Wraps the fault function and records the vehicles a naive rule would send an ambulance to:
+    any packet with |accel| above 4 g, or any panic press."""
+    def g(packets):
+        out = f(packets)
+        for p in out:
+            if (p["ax"] ** 2 + p["ay"] ** 2 + p["az"] ** 2) ** 0.5 > 4 or p["emergency_status"]:
+                fired.add(p["vehicle_reg"])
+        return out
+    return g
+
+
 def holdout(seeds=range(101, 111), seconds=260):
     counts, lat, background = {}, [], 0
+    naive = {"crash": 0, "panic": 0, "false": 0}
     for sd in seeds:
         sim, truth = make_sim(sd)
-        r = run([], seconds, sim=sim, faults=faults(sd), mode="candidates")
+        fired = set()
+        r = run([], seconds, sim=sim, faults=naive_tap(faults(sd), fired), mode="candidates")
+        for vid in fired:
+            kind = truth.get(vid)
+            if kind in ("crash", "rollover"):
+                naive["crash"] += 1
+            elif kind == "panic":
+                naive["panic"] += 1
+            else:
+                naive["false"] += 1
         background += sum(i["vehicle_id"] not in truth for i in r.incidents)
         for vid, kind in truth.items():
             oc = outcome(r, vid)
@@ -154,10 +176,24 @@ def holdout(seeds=range(101, 111), seconds=260):
         "quiet_negatives": n("pothole", "none") + n("brake", "none"),
         "negatives_total": tot("pothole") + tot("brake"),
         "background_incidents": background,
+        "naive": naive,
+        "false_ambulances": sum(counts.get(k, {}).get("dispatched", 0)
+                                for k in ("accidental", "pothole", "brake")) + background,
         "crash_dispatch_ms_max": max(lat) if lat else None,
         "detail": counts,
     }
     return m
+
+
+def compare(m):
+    """Side-by-side of the naive rule (ambulance on any packet over 4 g or any panic press) and the pipeline."""
+    n = m["naive"]
+    rows = [("crashes and rollovers caught", f"{n['crash']}/{m['crash_total']}", f"{m['crash_dispatched']}/{m['crash_total']}"),
+            ("genuine panics caught", f"{n['panic']}/{m['panic_total']}", f"{m['panic_escalated']}/{m['panic_total']}"),
+            ("false ambulances", str(n["false"]), str(m["false_ambulances"]))]
+    out = [f"  {'same held-out stream':<32}{'naive g>4 rule':>16}{'GoldenHour':>12}"]
+    out += [f"  {a:<32}{b:>16}{c:>12}" for a, b, c in rows]
+    return "\n".join(out)
 
 
 def render(m):
@@ -171,6 +207,9 @@ def render(m):
         f"  potholes and hard brakes quiet     {r('quiet_negatives', 'negatives_total')}",
         f"  incidents from background traffic  {m['background_incidents']}",
         f"  slowest crash impact->dispatch     {m['crash_dispatch_ms_max']} ms (sim time)",
+        "",
+        "Naive rule vs GoldenHour (false ambulances: potholes, hard brakes, accidental presses, background traffic)",
+        compare(m),
     ])
 
 
