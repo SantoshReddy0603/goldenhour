@@ -284,6 +284,60 @@ def dispatcher_with_ambs():
     return d
 
 
+
+def test_dispatcher_persists_incident_and_ambulance_assignment_across_restart(tmp_path):
+    state = tmp_path / "dispatcher.json"
+    d = Dispatcher(state_path=state)
+    d.on_telemetry(amb_pkt("AMB-A", 12.951, 77.601, NOW))
+    d.on_telemetry(amb_pkt("AMB-B", 13.05, 77.70, NOW))
+    assigned = d.on_incident(incident(), NOW)[0][2]
+    assert assigned["ambulance_id"] == "AMB-A"
+    d.persist_state()
+
+    recovered = Dispatcher(state_path=state)
+    assert recovered.inc["INC-X-1"]["amb"] == "AMB-A"
+    assert recovered.ambs["AMB-A"]["busy"] is True
+    assert recovered.ambs["AMB-A"]["incident"] == "INC-X-1"
+    # Cached GPS fixes are deliberately stale after restart until fresh telemetry arrives.
+    assert recovered.t - recovered.pos["AMB-A"]["ts"] > 30_000
+    assert recovered.on_incident(incident(), NOW + 1000) == []
+
+    recovered.on_telemetry(amb_pkt("AMB-A", 12.951, 77.601, NOW + 2000))
+    recovered.on_telemetry(amb_pkt("AMB-B", 13.05, 77.70, NOW + 2000))
+    second = incident("INC-X-2")
+    second["timeline"].update(impact_ts=NOW + 2000, detected_ts=NOW + 2000)
+    out = recovered.on_incident(second, NOW + 2000)
+    assert out[0][2]["ambulance_id"] == "AMB-B"
+
+
+def test_dispatcher_rejects_corrupt_or_double_assigned_persisted_state(tmp_path):
+    import json
+    state = tmp_path / "dispatcher.json"
+    payload = {
+        "version": 1,
+        "t": NOW,
+        "pos": {},
+        "ambs": {"AMB-A": {"busy": True, "incident": "INC-1", "stuck_pos": None}},
+        "inc": {
+            "INC-1": {"amb": "AMB-A", "status": "assigned", "closed": False, "inc": incident("INC-1")},
+            "INC-2": {"amb": "AMB-A", "status": "enroute", "closed": False, "inc": incident("INC-2")},
+        },
+    }
+    state.write_text(json.dumps(payload))
+    with pytest.raises(ValueError, match="multiple incidents"):
+        Dispatcher(state_path=state)
+
+
+def test_dispatcher_state_persist_is_atomic_and_clears_dirty_flag(tmp_path):
+    state = tmp_path / "nested" / "dispatcher.json"
+    d = Dispatcher(state_path=state)
+    d.on_telemetry(amb_pkt("AMB-A", 12.951, 77.601, NOW))
+    assert d._dirty is True
+    d.persist_state()
+    assert state.exists() and d._dirty is False
+    assert not list(state.parent.glob("*.tmp"))
+
+
 def test_dispatcher_picks_nearest_free_ambulance_and_trauma_hospital():
     d = dispatcher_with_ambs()
     o = d.on_incident(incident(), NOW)[0][2]

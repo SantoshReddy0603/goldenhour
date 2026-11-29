@@ -59,7 +59,13 @@ services:
   dispatcher:
     <<: *role
     # no Split transform locally, so read the detector's candidates directly
-    environment: {<<: *env, ROLE: dispatcher, DISPATCH_INPUT: candidates}
+    environment:
+      <<: *env
+      ROLE: dispatcher
+      DISPATCH_INPUT: candidates
+      DISPATCH_STATE_PATH: /var/lib/goldenhour/dispatcher-state.json
+    volumes:
+      - dispatcher_state:/var/lib/goldenhour
 
   simulator:
     <<: *role
@@ -81,3 +87,6 @@ services:
     depends_on:
       topics:
         condition: service_completed_successfully
+
+volumes:
+  dispatcher_state:

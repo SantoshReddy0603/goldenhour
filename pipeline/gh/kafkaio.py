@@ -154,6 +154,10 @@ def run(role, proc, in_topics, out_topics):
                     if delivery_errors:
                         raise RuntimeError(f"Kafka output delivery failed: {delivery_errors[0]}")
                     health.stats["out"] += len(outs)
+                # Persist durable processor state only after outputs are acknowledged,
+                # but before offsets advance. Replayed inputs must remain idempotent.
+                if hasattr(proc, "persist_state"):
+                    proc.persist_state()
                 # At-least-once processing: acknowledge inputs only after every
                 # output from this batch has been broker-acknowledged.
                 if processed:

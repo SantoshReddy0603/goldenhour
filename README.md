@@ -125,3 +125,8 @@ Vehicles, incidents, ambulances and tracker packets are synthetic. Hospital loca
 ## License and attribution
 
 MIT. Map data (c) OpenStreetMap contributors, ODbL. Tiles from tile.openstreetmap.org for demo use.
+
+
+### Dispatcher state recovery
+
+The dispatcher can persist incident and ambulance-assignment state across container restarts. Set DISPATCH_STATE_PATH to a writable file on a persistent volume. The local Docker Compose stack configures /var/lib/goldenhour/dispatcher-state.json on the named dispatcher_state volume. State snapshots are atomically replaced after output delivery and before Kafka input offsets are committed. On restart, ambulance ownership is reconstructed from active incident records, conflicting assignments fail startup, and cached GPS positions are treated as stale until fresh telemetry arrives. Keep a single active dispatcher writer for a given state file; multi-replica coordination requires a shared transactional store or Kafka-backed state log.

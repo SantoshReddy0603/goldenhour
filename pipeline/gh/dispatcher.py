@@ -1,4 +1,9 @@
 """Incidents + ambulance telemetry -> dispatch.orders (gh.dispatch.v1)."""
+import json
+import os
+import tempfile
+from pathlib import Path
+
 from . import config
 from .geo import haversine_m
 
@@ -16,10 +21,12 @@ STUCK_EXPIRE_MS = 120000
 MOVED_AWAY_M = 1000
 RANK = {"false_alarm": 0, "review": 1, "critical": 2}
 INCIDENT_TOPICS = ("critical", "review", "candidates")
+STATE_VERSION = 1
+ACTIVE_STATUSES = {"assigned", "reassigned", "enroute", "arrived"}
 
 
 class Dispatcher:
-    def __init__(self, places=None):
+    def __init__(self, places=None, state_path=None):
         places = places if places is not None else config.load_json("places.json")
         self.hospitals = [h for h in places["hospitals"] if h.get("trauma")]
         self.police = places["police"]
@@ -27,6 +34,69 @@ class Dispatcher:
         self.pos = {}                   # vehicle_id -> {lat, lon, speed, ts, still_since}
         self.ambs = {}                  # ambulance_id -> {busy, incident, stuck_pos}
         self.inc = {}                   # incident_id -> record
+        configured_path = state_path or config.env("DISPATCH_STATE_PATH")
+        self.state_path = Path(configured_path) if configured_path else None
+        self._dirty = False
+        if self.state_path:
+            self._load_state()
+
+    def _load_state(self):
+        if not self.state_path.exists():
+            return
+        payload = json.loads(self.state_path.read_text(encoding="utf-8"))
+        if payload.get("version") != STATE_VERSION:
+            raise ValueError(f"unsupported dispatcher state version: {payload.get('version')}")
+        self.t = int(payload.get("t", 0))
+        self.pos = payload.get("pos", {})
+        self.ambs = payload.get("ambs", {})
+        self.inc = payload.get("inc", {})
+        for vehicle in self.pos.values():
+            # A process restart invalidates the freshness of every cached GPS fix.
+            vehicle["ts"] = min(int(vehicle.get("ts", 0)), self.t - FRESH_MS - 1)
+        for ambulance in self.ambs.values():
+            if ambulance.get("stuck_pos") is not None:
+                ambulance["stuck_pos"] = tuple(ambulance["stuck_pos"])
+            ambulance.update(busy=False, incident=None)
+        owners = {}
+        for iid, record in self.inc.items():
+            if record.get("assign_pos") is not None:
+                record["assign_pos"] = tuple(record["assign_pos"])
+            aid = record.get("amb")
+            if aid and not record.get("closed") and record.get("status") in ACTIVE_STATUSES:
+                if aid in owners and owners[aid] != iid:
+                    raise ValueError(f"dispatcher state assigns ambulance {aid} to multiple incidents")
+                owners[aid] = iid
+                self.ambs.setdefault(aid, {"busy": False, "incident": None, "stuck_pos": None})
+                self.ambs[aid].update(busy=True, incident=iid)
+        self._dirty = True  # persist normalized ownership and stale GPS timestamps
+
+    def persist_state(self):
+        """Atomically persist dispatcher state; called after output delivery, before Kafka offset commit."""
+        if not self.state_path or not self._dirty:
+            return
+        self.state_path.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "version": STATE_VERSION,
+            "t": self.t,
+            "pos": self.pos,
+            "ambs": self.ambs,
+            "inc": self.inc,
+        }
+        fd, tmp_path = tempfile.mkstemp(prefix=self.state_path.name + ".", suffix=".tmp",
+                                        dir=str(self.state_path.parent))
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                json.dump(payload, stream, separators=(",", ":"), allow_nan=False)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(tmp_path, self.state_path)
+            self._dirty = False
+        except Exception:
+            try:
+                os.unlink(tmp_path)
+            except FileNotFoundError:
+                pass
+            raise
 
     def handle(self, topic, key, value, now):
         if not isinstance(value, dict):
@@ -55,6 +125,7 @@ class Dispatcher:
         else:
             still = (prev_still if prev_still is not None else ts) if speed < 3 else None
         self.pos[vid] = {"lat": p["lat"], "lon": p["lon"], "speed": speed, "ts": ts, "still_since": still}
+        self._dirty = True
         if p.get("vehicle_type") == "ambulance":
             self.ambs.setdefault(vid, {"busy": False, "incident": None, "stuck_pos": None})
 
@@ -74,6 +145,7 @@ class Dispatcher:
             rec = self.inc[iid] = {"amb": None, "status": None, "confirmed_ts": None, "closed": False,
                                    "hospital": None, "police": None, "attempts": 0}
         rec["inc"] = inc
+        self._dirty = True
         if sev == "critical":
             return self._dispatch(iid, now, "nearest free ALS ambulance")
         if sev == "false_alarm":
@@ -97,6 +169,7 @@ class Dispatcher:
             return self._dispatch(iid, now, "approved by operator")
         if action == "dismiss":
             rec["closed"] = True
+            self._dirty = True
             outs = self._callback(iid, now, "dismissed by operator: callback to driver", force=True)
             self._release(rec)
             return outs
@@ -148,11 +221,13 @@ class Dispatcher:
         elif rec["status"] == "arrived" and self.t - rec["arrived_t"] >= RELEASE_MS:
             self._release(rec)
             rec["closed"] = True
+            self._dirty = True
         return []
 
     def _confirm(self, iid, now):
         rec = self.inc[iid]
         rec["confirmed_ts"] = now
+        self._dirty = True
         if rec["amb"] is None:
             return []
         return self._emit(iid, rec["status"], now, "impact confirmed by stillness")
@@ -161,6 +236,7 @@ class Dispatcher:
         a = self.ambs.get(rec["amb"])
         if a:
             a.update(busy=False, incident=None)
+            self._dirty = True
 
     def _dispatch(self, iid, now, reason, replaced=None):
         rec = self.inc[iid]
@@ -188,6 +264,7 @@ class Dispatcher:
             return self._emit(iid, "no_unit", now, "no free ambulance available, retrying")
         aid = best[1]
         self.ambs[aid].update(busy=True, incident=iid, stuck_pos=None)
+        self._dirty = True
         p = self.pos[aid]
         rec.update(amb=aid, assigned_t=self.t, assign_pos=(p["lat"], p["lon"]),
                    assign_dist=best[0], attempts=rec["attempts"] + 1)
@@ -197,6 +274,7 @@ class Dispatcher:
         rec = self.inc[iid]
         inc = rec["inc"]
         rec["status"] = status
+        self._dirty = True
         p = self.pos.get(rec["amb"]) or {"lat": inc["lat"], "lon": inc["lon"]}
         km = haversine_m(p["lat"], p["lon"], inc["lat"], inc["lon"]) * ROAD_FACTOR / 1000 if rec["amb"] else None
         h = rec["hospital"]
@@ -224,6 +302,7 @@ class Dispatcher:
         if rec["status"] == "callback" and not force:
             return []
         rec["status"] = "callback"
+        self._dirty = True
         inc = rec["inc"]
         return [("orders", iid, {
             "schema": "gh.dispatch.v1",
