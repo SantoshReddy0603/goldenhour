@@ -108,9 +108,10 @@ def run(role, proc, in_topics, out_topics):
             last_tick = 0
             while not stop.is_set():
                 msgs = consumer.consume(num_messages=200, timeout=0.2)
-                # Roll back in-memory state if publishing or committing this batch fails.
-                snapshot = copy.deepcopy(proc.__dict__)
                 now = now_ms()
+                # Snapshot only when a message or timer tick can mutate processor state.
+                if msgs or (now - last_tick >= 500 and hasattr(proc, "tick")):
+                    snapshot = copy.deepcopy(proc.__dict__)
                 outs = []
                 processed = []
                 for m in msgs:
