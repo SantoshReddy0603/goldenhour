@@ -1,7 +1,7 @@
 # Video script (about 4:15, limit 5:00)
 
 Recorded from the replay dashboard with captions burned in; the team records the voice over the captions.
-The deployed pipeline is four custom Transform nodes (simulator, normalizer, detector, dispatcher) built from one
+The deployed pipeline is four custom nodes (simulator, normalizer, detector, dispatcher) built from one
 image on Condense, connected by Kafka topics that share the team prefix. Condense has no prebuilt HTTP Input, Geofence,
 Alerts, Split or ksqlDB nodes in our workspace, so none are claimed. Every number below is what the dashboard shows
 from the recorded replay; no Condense latency is claimed.

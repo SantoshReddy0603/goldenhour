@@ -1,6 +1,6 @@
 # Deploying GoldenHour on Condense
 
-One image, four roles. The image is built from the root `Dockerfile` (python:3.12-slim, entry `python -m gh.main`).
+One image, five roles (four pipeline stages plus the dashboard). The image is built from the root `Dockerfile` (python:3.12-slim, entry `python -m gh.main`).
 `ROLE` picks the transform: `normalizer`, `detector`, `dispatcher` or `simulator`.
 
 ## Environment variables
@@ -44,14 +44,14 @@ the read-back itself was checked against the live `wake-up-neo_.dispatch.orders`
 
 ## Dockerfile expectations
 
-- Context is the repo root; the image copies `pipeline/gh` and `data` only (see `.dockerignore`).
+- Context is the repo root; the image copies `pipeline/gh`, `data` and `dashboard` (see `.dockerignore`).
 - No build arguments. Runtime config is all ENV. The process runs until SIGTERM, then flushes and exits cleanly.
 - Image size is small (slim base plus confluent-kafka wheels). It reconnects with backoff when the broker is away.
 
 ## Deploy each role as a custom transform
 
 1. Push the repo, point Condense at the root `Dockerfile`.
-2. Create four custom transforms from the same image with `ROLE=simulator` (input), `normalizer`, `detector`, `dispatcher` (`DISPATCH_INPUT=candidates`). Set the ENV above.
+2. Create four custom transforms from the same image with `ROLE=simulator` (the input stage), `normalizer`, `detector`, `dispatcher` (`DISPATCH_INPUT=candidates`). Set the ENV above.
    Wire inputs and outputs to the topics in the table; the health `PORT` is optional.
 3. The simulator can also run from a laptop: `python -m gh.main --scenario all` with the Kafka ENV set, or `--sink http --url $CONDENSE_WEBHOOK_URL` for a webhook.
 
@@ -101,7 +101,7 @@ that triggered every incident through the pipeline. Run on 29 Nov 13:10 IST over
 | impact packet -> first order, all 16 | 389 ms | 541 ms |
 
 Each hop is the node's processing plus one broker round trip. Most of the time is the round trip between pods, not our code:
-the same three stages take about 0.35 ms per packet in-process (`python scripts/bench.py`).
+the same three stages take under 0.5 ms per packet in-process (`python scripts/bench.py`).
 
 ## Local run and measured latency
 
@@ -124,3 +124,9 @@ Measured on the local stack at `--speed 1` (impact time is the simulated crash p
 | s5 pothole | no incident | - | - | - |
 
 Condense latencies include the broker hops between the four nodes (results above).
+
+## Dashboard node and public demo
+
+The same image runs the control room with `ROLE=dashboard` (FastAPI on `DASHBOARD_PORT`, default 8080; the dashboard packages are in the image, so no extra build). On Condense it is a fifth service, `gh-dashboard`, with Expose HTTP(s) on port 8080 and the same Kafka variables and `TOPIC_PREFIX` as the other four. It consumes every contract topic that exists (the five written on Condense), and its demo buttons and SOS page write packets to `telemetry.raw`, so a button press travels through all four pipeline nodes and comes back on the map.
+
+A public copy that needs no Condense login runs at https://goldenhour-live.onrender.com (Render free plan, Python runtime). It replays recorded topic messages (`dashboard/replay/sample.jsonl`) because the Condense broker is only reachable inside the cluster. Build `pip install -r dashboard/requirements.txt`, start `cd dashboard && python app.py --replay replay/sample.jsonl --port $PORT` with `PYTHONPATH` pointing at `pipeline/` and `GH_DATA_DIR` at `data/`.
