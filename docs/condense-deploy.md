@@ -81,6 +81,23 @@ event time; detected and dispatched are wall-clock stamps written by the detecto
 Four candidates and no false dispatch over the run. An earlier run on image 1.0.5 gave 271 / 435 / 291 ms (s1 / s2 / s4)
 impact to dispatched; the spread between runs comes from broker round trips between the nodes.
 
+### Per-hop latency on Condense
+
+`python scripts/hops.py --window 3600` reads the record timestamps each node writes on the five topics and follows the packet
+that triggered every incident through the pipeline. Run on 29 Nov 13:10 IST over the last hour: four simulator cycles,
+16 incidents (12 dispatched, 4 accidental presses sent to callback), 147,210 raw packets. Rows: `docs/evidence/condense_hops.json`.
+
+| Hop (node) | median | max |
+| --- | --- | --- |
+| device -> `telemetry.raw` (gh-simulator) | 1 ms | 2 ms |
+| `telemetry.raw` -> `telemetry.clean` (gh-normalizer) | 100 ms | 201 ms |
+| `telemetry.clean` -> `incidents.candidates` (gh-detector) | 123 ms | 226 ms |
+| `incidents.candidates` -> `dispatch.orders` (gh-dispatcher) | 154 ms | 307 ms |
+| impact packet -> first order, all 16 | 389 ms | 541 ms |
+
+Each hop is the node's processing plus one broker round trip. Most of the time is the round trip between pods, not our code:
+the same three stages take about 0.35 ms per packet in-process (`python scripts/bench.py`).
+
 ## Local run and measured latency
 
 ```
