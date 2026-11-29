@@ -7,6 +7,7 @@ import os
 import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Literal
 
 import httpx
 import uvicorn
@@ -167,9 +168,9 @@ async def forward(packet, key):
 
 
 class Operator(BaseModel):
-    action: str
-    incident_id: str
-    operator: str = "op-1"
+    action: Literal["approve", "dismiss", "ack"]
+    incident_id: str = Field(min_length=1, max_length=128)
+    operator: str = Field(default="op-1", min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_.-]+$")
 
 
 @app.post("/api/operator")

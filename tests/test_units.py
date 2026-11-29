@@ -740,6 +740,29 @@ def test_sos_endpoint_rejects_markup_and_non_finite_coordinates():
         raise AssertionError((lat, lon))
 
 
+
+def test_operator_request_schema_rejects_invalid_actions_and_identifiers():
+    pytest.importorskip("confluent_kafka")
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "dashboard"))
+    from pydantic import ValidationError
+    from app import Operator
+
+    assert Operator(action="approve", incident_id="INC-123").action == "approve"
+    for payload in (
+        {"action": "execute", "incident_id": "INC-123"},
+        {"action": "dismiss", "incident_id": ""},
+        {"action": "ack", "incident_id": "I" * 129},
+        {"action": "ack", "incident_id": "INC-123", "operator": "bad operator name"},
+    ):
+        try:
+            Operator(**payload)
+        except ValidationError:
+            continue
+        raise AssertionError(payload)
+
+
 def test_dashboard_history_rejects_out_of_range_limits():
     pytest.importorskip("confluent_kafka")
     import sys
