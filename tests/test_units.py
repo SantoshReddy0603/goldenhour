@@ -118,6 +118,26 @@ def test_normalizer_accepts_batches():
     assert len(outs) == 2
 
 
+
+def test_normalizer_rejects_nonfinite_and_extreme_sensor_values():
+    n = Normalizer()
+    cases = [
+        (raw(1, ax=float("nan")), "bad_accel"),
+        (raw(2, ay=float("inf")), "bad_accel"),
+        (raw(3, tilt=float("nan")), "bad_tilt"),
+        (raw(4, speed=float("nan")), "bad_speed"),
+        (raw(5, ax=1e308), "bad_accel"),
+    ]
+    for packet, reason in cases:
+        assert n.process(packet, NOW) == []
+        assert n.dropped[reason] == 1
+
+
+def test_normalizer_rejects_oversized_vehicle_identifier():
+    n = Normalizer()
+    assert n.process(raw(vehicle_reg="V" * 65), NOW) == []
+    assert n.dropped["bad_vehicle_id"] == 1
+
 # triage
 
 def test_triage_thresholds():
