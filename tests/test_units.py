@@ -129,8 +129,9 @@ def test_normalizer_rejects_nonfinite_and_extreme_sensor_values():
         (raw(5, ax=1e308), "bad_accel"),
     ]
     for packet, reason in cases:
+        before = n.dropped[reason]
         assert n.process(packet, NOW) == []
-        assert n.dropped[reason] == 1
+        assert n.dropped[reason] == before + 1
 
 
 def test_normalizer_rejects_oversized_vehicle_identifier():
