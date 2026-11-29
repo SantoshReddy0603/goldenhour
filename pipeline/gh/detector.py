@@ -182,7 +182,8 @@ class Detector:
         }
 
     def _crash(self, st, pkt, ts, speed, mag, tilt, zone, night, now):
-        rollover = tilt >= ROLLOVER_DEG
+        # Tilt is signed by device orientation; either side can indicate rollover.
+        rollover = abs(tilt) >= ROLLOVER_DEG
         p = st.pending
         fire = False
         if p is not None:

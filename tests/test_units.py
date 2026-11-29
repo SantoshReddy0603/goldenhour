@@ -207,6 +207,15 @@ def test_detector_rollover_by_tilt():
     assert len(incs) == 1 and incs[0]["type"] == "rollover" and incs[0]["severity"] == "critical"
 
 
+
+def test_detector_rollover_accepts_negative_tilt():
+    d = Detector()
+    incs = feed(d, [clean(NOW, 30), clean(NOW + 1000, 25, tilt=-75.0)])
+    assert len(incs) == 1
+    assert incs[0]["type"] == "rollover"
+    assert incs[0]["impact"]["tilt_deg"] == -75
+    assert any("tilt -75" in reason for reason in incs[0]["reasons"])
+
 def test_detector_crash_cooldown():
     d = Detector()
     seq = [clean(NOW, 60), clean(NOW + 1000, 10, ax=-6.0), clean(NOW + 2000, 0, ax=-5.0)]
