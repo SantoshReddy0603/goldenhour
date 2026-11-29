@@ -910,6 +910,16 @@ def test_dashboard_websocket_reconnect_uses_backoff_and_guards_bad_messages():
     assert "socket.readyState === WebSocket.CONNECTING" in js
 
 
+
+def test_dashboard_stops_offline_replay_when_live_websocket_opens():
+    from pathlib import Path
+    js = (Path(__file__).resolve().parents[1] / "dashboard" / "static" / "app.js").read_text()
+    assert "stopStatic();" in js[js.index("ws.onopen"):js.index("ws.onmessage")]
+    assert "let staticTimer = null;" in js
+    assert "if (staticTimer !== null) clearInterval(staticTimer);" in js
+    assert "if (!st) return;" in js
+    assert "if (!socket || socket.readyState !== WebSocket.OPEN) playStatic(rec);" in js
+
 def test_dashboard_escapes_ids_in_map_tooltips():
     import re
     from pathlib import Path

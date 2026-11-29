@@ -410,6 +410,7 @@ function connect() {
   socket = ws;
   ws.onopen = () => {
     everOpened = true;
+    stopStatic();
     reconnectDelay = 1000;
     if (reconnectTimer !== null) clearTimeout(reconnectTimer);
     reconnectTimer = null;
@@ -425,7 +426,9 @@ function connect() {
   ws.onclose = () => {
     if (socket === ws) socket = null;
     // no backend behind this page at all (static host): play the bundled recording instead
-    if (!everOpened) return loadStatic().then(playStatic, scheduleReconnect);
+    if (!everOpened) return loadStatic().then((rec) => {
+      if (!socket || socket.readyState !== WebSocket.OPEN) playStatic(rec);
+    }, scheduleReconnect);
     $("mode").textContent = "reconnecting";
     scheduleReconnect();
   };
@@ -448,6 +451,12 @@ window.addEventListener("online", () => {
 
 /* ---------- offline recording (tools/make_static.py) for a page with no backend ---------- */
 let STATIC = null;
+let staticTimer = null;
+function stopStatic() {
+  if (staticTimer !== null) clearInterval(staticTimer);
+  staticTimer = null;
+  STATIC = null;
+}
 function loadStatic() {
   if (window.GH_STATIC) return Promise.resolve(window.GH_STATIC);
   return new Promise((ok, fail) => {
@@ -469,8 +478,10 @@ function playStatic(rec) {
     : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, shift(x, d)]))
     : v;
   seekStatic(null);
-  setInterval(() => {
-    const st = STATIC, msgs = st.rec.msgs, now = Date.now();
+  staticTimer = setInterval(() => {
+    const st = STATIC;
+    if (!st) return;
+    const msgs = st.rec.msgs, now = Date.now();
     while (st.idx < msgs.length && st.t0 + msgs[st.idx][0] <= now) onMessage(shift(msgs[st.idx++][1], st.t0 - st.rec.recorded_ms));
     if (st.idx >= msgs.length) {
       st.idx = 0;
