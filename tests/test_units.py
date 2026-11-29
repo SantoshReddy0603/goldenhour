@@ -342,7 +342,9 @@ def test_dispatcher_picks_nearest_free_ambulance_and_trauma_hospital():
     d = dispatcher_with_ambs()
     o = d.on_incident(incident(), NOW)[0][2]
     assert o["ambulance_id"] == "AMB-A" and o["status"] == "assigned" and o["hospital"]["trauma"]
-    o2 = d.on_incident(incident("INC-X-2"), NOW)[0][2]
+    second = incident("INC-X-2")
+    second["timeline"].update(impact_ts=NOW + 1000, detected_ts=NOW + 1000)
+    o2 = d.on_incident(second, NOW + 1000)[0][2]
     assert o2["ambulance_id"] == "AMB-B"  # first one is busy
 
 
