@@ -142,13 +142,13 @@ def run(role, proc, in_topics, out_topics):
                 delivery_errors = []
                 for short, key, value in outs:
                     send(producer, out_topics[short], key, value, delivery_errors)
-                    health.stats["out"] += 1
                 if outs:
                     remaining = producer.flush(10)
                     if remaining:
                         raise RuntimeError(f"{remaining} Kafka output message(s) were not delivered before timeout")
                     if delivery_errors:
                         raise RuntimeError(f"Kafka output delivery failed: {delivery_errors[0]}")
+                    health.stats["out"] += len(outs)
                 # At-least-once processing: acknowledge inputs only after every
                 # output from this batch has been broker-acknowledged.
                 if processed:
