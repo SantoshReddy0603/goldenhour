@@ -528,6 +528,32 @@ def test_dispatcher_missing_speed_does_not_confirm_stillness():
     assert d.pos["X"]["still_since"] is None
 
 
+
+def test_kafka_health_readiness_distinguishes_alive_from_connected():
+    import json
+    import urllib.error
+    import urllib.request
+    from gh.kafkaio import Health
+
+    health = Health(0)
+    try:
+        port = health.server.server_address[1]
+        with urllib.request.urlopen("http://127.0.0.1:%s/" % port) as response:
+            assert response.status == 200
+            assert json.loads(response.read())["ok"] is True
+        try:
+            urllib.request.urlopen("http://127.0.0.1:%s/ready" % port)
+        except urllib.error.HTTPError as error:
+            assert error.code == 503
+        else:
+            raise AssertionError("readiness should fail before Kafka connects")
+        health.stats["connected"] = True
+        with urllib.request.urlopen("http://127.0.0.1:%s/ready" % port) as response:
+            assert response.status == 200
+            assert json.loads(response.read())["connected"] is True
+    finally:
+        health.close()
+
 def test_kafka_consumer_error_does_not_tear_down_client(monkeypatch):
     pytest.importorskip("confluent_kafka")
     from gh import kafkaio

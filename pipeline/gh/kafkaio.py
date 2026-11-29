@@ -68,26 +68,37 @@ def _delivered(err, msg, delivery_errors=None):
 
 class Health:
     def __init__(self, port):
-        self.stats = {"in": 0, "out": 0, "errors": 0}
+        self.stats = {"in": 0, "out": 0, "errors": 0, "connected": False, "restarts": 0}
+        self.server = None
         if not port:
             return
         stats = self.stats
 
         class H(BaseHTTPRequestHandler):
             def do_GET(self):
-                body = json.dumps({"ok": True, **stats}).encode()
-                self.send_response(200)
+                ready = bool(stats["connected"])
+                path = self.path.split("?", 1)[0]
+                is_ready_path = path in ("/ready", "/health/ready")
+                ok = ready if is_ready_path else True
+                body = json.dumps({"ok": ok, **stats}).encode()
+                self.send_response(200 if ok else 503)
                 self.send_header("Content-Type", "application/json")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
 
             def log_message(self, *a):
                 pass
 
-        srv = HTTPServer(("0.0.0.0", int(port)), H)
-        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.server = HTTPServer(("0.0.0.0", int(port)), H)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
         log.info("health endpoint on :%s", port)
 
+    def close(self):
+        if self.server:
+            self.server.shutdown()
+            self.server.server_close()
 
 def run(role, proc, in_topics, out_topics):
     """in_topics / out_topics: {short: full topic name}. Runs until SIGTERM."""
@@ -103,6 +114,7 @@ def run(role, proc, in_topics, out_topics):
         try:
             producer = make_producer(role)
             consumer = make_consumer(role, list(in_topics.values()))
+            health.stats["connected"] = True
             log.info("%s running: in=%s out=%s", role, list(in_topics.values()), list(out_topics.values()))
             backoff = 1.0
             last_tick = 0
@@ -174,6 +186,8 @@ def run(role, proc, in_topics, out_topics):
                         raise RuntimeError(f"Kafka offset commit failed: {failed[0].error}")
                 snapshot = None
         except KafkaException as e:
+            health.stats["connected"] = False
+            health.stats["restarts"] += 1
             if snapshot is not None:
                 proc.__dict__.clear()
                 proc.__dict__.update(snapshot)
@@ -181,6 +195,8 @@ def run(role, proc, in_topics, out_topics):
                     health.stats["rejected"] = proc.dropped
             log.error("kafka error: %s; retrying in %.0fs", e, backoff)
         except Exception:
+            health.stats["connected"] = False
+            health.stats["restarts"] += 1
             if snapshot is not None:
                 proc.__dict__.clear()
                 proc.__dict__.update(snapshot)
@@ -188,6 +204,7 @@ def run(role, proc, in_topics, out_topics):
                     health.stats["rejected"] = proc.dropped
             log.exception("unexpected error; retrying in %.0fs", backoff)
         finally:
+            health.stats["connected"] = False
             if producer:
                 try:
                     producer.flush(5)
@@ -201,4 +218,5 @@ def run(role, proc, in_topics, out_topics):
         if not stop.is_set():
             stop.wait(backoff)
             backoff = min(backoff * 2, 30.0)
+    health.close()
     log.info("%s stopped", role)
