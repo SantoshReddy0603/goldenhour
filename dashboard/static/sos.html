@@ -60,7 +60,7 @@ document.getElementById("sos").onclick = async (e) => {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ vehicle_reg: reg, lat: pos.lat, lon: pos.lon, note: pos.real ? "" : "default location" }),
     });
-    if (!r.ok) throw new Error((await r.json()).detail || r.status);
+    if (!r.ok) { const d = (await r.json()).detail; throw new Error(typeof d === "string" ? d : "check the registration and try again"); }
     const j = await r.json();
     out.className = "ok";
     out.textContent = `Alert sent for ${j.packet.vehicle_reg} via ${j.sent_to}. The control room has it.`;

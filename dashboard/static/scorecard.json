@@ -5,8 +5,10 @@
  "background_incidents": 0,
  "pothole_incidents": 0,
  "events": 15,
+ "packets": 40615,
+ "incidents_total": 20,
  "event_ms_p50": 0,
  "event_ms_p95": 0,
- "compute_ms_p50": 21.147,
- "compute_ms_p95": 32.898
+ "compute_ms_p50": 11.822,
+ "compute_ms_p95": 22.676
 }

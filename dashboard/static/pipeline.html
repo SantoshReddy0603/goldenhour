@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GoldenHour Pipeline</title>
+<style>
+:root{--bg:#0b0f15;--panel:#111720;--panel2:#0e141c;--line:#1c2532;--line2:#263243;--text:#e6ecf3;--mute:#8693a5;--cyan:#22d3ee;--amber:#f5a524;--green:#3ddc84;--grey:#5b6878}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:14px/1.4 "Inter","Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+header{display:flex;align-items:center;gap:14px;padding:0 20px;height:56px;border-bottom:1px solid var(--line);background:var(--panel2)}
+.logo{background:var(--cyan);color:#04202a;font-weight:800;border-radius:8px;padding:6px 7px;font-size:13px}
+header b{font-size:18px;font-weight:650}
+header small{color:var(--mute)}
+header a{margin-left:auto;color:var(--mute);text-decoration:none;border:1px solid var(--line2);border-radius:99px;padding:5px 12px;font-size:12.5px;font-weight:600}
+header a:hover{color:var(--cyan);border-color:var(--cyan)}
+main{max-width:1500px;margin:0 auto;padding:18px 20px 30px}
+.intro{color:var(--mute);margin:0 0 14px;max-width:900px}
+.flow{display:flex;align-items:center;gap:8px;margin-bottom:16px;flex-wrap:wrap}
+.flow a{color:#c6d0dc;text-decoration:none;border:1px solid var(--line2);background:var(--panel);border-radius:8px;padding:6px 12px;font-size:12.5px}
+.flow a:hover,.flow a.on{color:var(--cyan);border-color:#1f5563;background:#16303a}
+.flow i{color:#3a4a5e;font-style:normal}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(680px,1fr));gap:12px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px 16px;scroll-margin-top:12px}
+.card.on{border-color:#1f5563;box-shadow:0 0 0 1px #1f5563}
+.top{display:flex;justify-content:space-between;align-items:baseline;gap:12px}
+.top h2{margin:0;font-size:15px;font-weight:650;display:flex;align-items:center;gap:8px}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--grey)}
+.dot.ok{background:var(--green);box-shadow:0 0 6px var(--green)}.dot.idle{background:var(--amber)}
+.top small{color:var(--mute)}
+.stats{display:grid;grid-template-columns:repeat(5,1fr);gap:8px;margin:12px 0 10px}
+.stat{background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:7px 10px}
+.stat label{display:block;color:var(--mute);font-size:11.5px}
+.stat b{font:600 17px ui-monospace,"Cascadia Mono",Consolas,monospace}
+.chart{position:relative;height:150px}
+.chart svg{position:absolute;inset:0;width:100%;height:100%}
+.chart .grid-l{stroke:var(--line);stroke-width:1;vector-effect:non-scaling-stroke}
+.chart .rate{fill:none;stroke:var(--cyan);stroke-width:1.6;vector-effect:non-scaling-stroke}
+.chart .rate-a{fill:rgba(34,211,238,.09)}
+.chart .lag{fill:none;stroke:var(--amber);stroke-width:1.2;stroke-dasharray:3 3;vector-effect:non-scaling-stroke}
+.axis{display:flex;justify-content:space-between;color:var(--mute);font-size:11px;margin-top:4px}
+.legend{display:flex;gap:14px;color:var(--mute);font-size:11.5px}
+.legend span::before{content:"";display:inline-block;width:14px;height:2px;vertical-align:middle;margin-right:5px;background:var(--cyan)}
+.legend span.l::before{background:var(--amber)}
+.ymax{position:absolute;left:4px;top:2px;color:var(--mute);font-size:11px}
+.ymax.r{left:auto;right:4px;color:var(--amber)}
+.note{color:var(--mute);font-size:12.5px;margin-top:18px}
+.empty{color:var(--mute);padding:40px;text-align:center;border:1px dashed var(--line2);border-radius:10px}
+</style>
+</head>
+<body>
+<header><span class="logo">GH</span><b>Pipeline</b><small>rate and lag of each Condense topic, last 5 minutes</small><a href="./">Back to control room</a></header>
+<main>
+  <p class="intro">Each chart is one topic of the deployed flow. Rate counts messages over a sliding 10 s window; lag is the median of now minus the event time carried in each message, so it includes every broker hop upstream of that topic.</p>
+  <nav class="flow" id="flow"></nav>
+  <div class="grid" id="grid"></div>
+  <p class="note">Optional topics (geofence.events, alerts.stillness, incidents.critical, incidents.review, hotspots) are inputs for prebuilt Condense nodes and are not written by the deployed pipeline, so they are not charted.</p>
+</main>
+<script>
+const CORE = [
+  ["telemetry.raw", "gh-simulator", "AIS-140 packets as sent by the trackers"],
+  ["telemetry.clean", "gh-normalizer", "validated, de-duplicated, ordered per vehicle"],
+  ["telemetry.enriched", "gh-detector", "zone and impact features added"],
+  ["incidents.candidates", "gh-detector", "scored crash and panic incidents"],
+  ["dispatch.orders", "gh-dispatcher", "ambulance, hospital and police orders"],
+];
+const N = 300;
+const hist = Object.fromEntries(CORE.map(([t]) => [t, []]));
+const $ = (id) => document.getElementById(id);
+const sel = decodeURIComponent(location.hash.slice(1));
+
+$("flow").innerHTML = CORE.map(([t], k) => `${k ? "<i>→</i>" : ""}<a href="#${t}" class="${t === sel ? "on" : ""}">${t}</a>`).join("");
+$("grid").innerHTML = CORE.map(([t, who, what]) => `
+  <section class="card${t === sel ? " on" : ""}" id="${t}">
+    <div class="top"><h2><span class="dot" id="d-${t}"></span>${t}</h2><small>written by ${who} &middot; ${what}</small></div>
+    <div class="stats">
+      <div class="stat"><label>Now</label><b id="s-now-${t}">-</b></div>
+      <div class="stat"><label>Average</label><b id="s-avg-${t}">-</b></div>
+      <div class="stat"><label>Peak</label><b id="s-max-${t}">-</b></div>
+      <div class="stat"><label>Lag, median</label><b id="s-lag-${t}">-</b></div>
+      <div class="stat"><label>Messages, 5 min</label><b id="s-tot-${t}">-</b></div>
+    </div>
+    <div class="chart"><svg viewBox="0 0 ${N - 1} 100" preserveAspectRatio="none">
+      <line class="grid-l" x1="0" x2="${N - 1}" y1="25" y2="25"/><line class="grid-l" x1="0" x2="${N - 1}" y1="50" y2="50"/><line class="grid-l" x1="0" x2="${N - 1}" y1="75" y2="75"/>
+      <path class="rate-a" id="a-${t}"/><path class="rate" id="r-${t}"/><path class="lag" id="l-${t}"/></svg>
+      <span class="ymax" id="ym-${t}"></span><span class="ymax r" id="yl-${t}"></span></div>
+    <div class="axis"><span>-5 min</span><span class="legend"><span>msgs/s</span><span class="l">lag ms</span></span><span>now</span></div>
+  </section>`).join("");
+if (sel && $(sel)) $(sel).scrollIntoView();
+
+const fmtLag = (v) => v == null ? "-" : v < 1000 ? Math.round(v) + " ms" : (v / 1000).toFixed(1) + " s";
+function path(vals, max, off) {
+  return vals.map((v, k) => `${k ? "L" : "M"}${off + k},${(98 - (v / max) * 92).toFixed(1)}`).join("");
+}
+function draw() {
+  for (const [t] of CORE) {
+    const h = hist[t];
+    if (!h.length) continue;
+    const rates = h.map((p) => p.rate), lags = h.map((p) => p.lag).filter((v) => v != null);
+    const off = N - h.length, rmax = Math.max(1, ...rates) * 1.15, lmax = Math.max(1, ...lags) * 1.15;
+    $("r-" + t).setAttribute("d", path(rates, rmax, off));
+    $("a-" + t).setAttribute("d", path(rates, rmax, off) + `L${N - 1},100L${off},100Z`);
+    $("l-" + t).setAttribute("d", h.some((p) => p.lag != null) ? path(h.map((p) => p.lag ?? 0), lmax, off) : "");
+    $("ym-" + t).textContent = (rmax).toFixed(1) + "/s";
+    $("yl-" + t).textContent = lags.length ? fmtLag(lmax) : "";
+    const last = h[h.length - 1];
+    $("s-now-" + t).textContent = last.rate + "/s";
+    $("s-avg-" + t).textContent = (rates.reduce((a, b) => a + b, 0) / rates.length).toFixed(1) + "/s";
+    $("s-max-" + t).textContent = Math.max(...rates) + "/s";
+    const sorted = [...lags].sort((a, b) => a - b);
+    $("s-lag-" + t).textContent = sorted.length ? fmtLag(sorted[Math.floor(sorted.length / 2)]) : "-";
+    $("s-tot-" + t).textContent = Math.round(rates.reduce((a, b) => a + b, 0)).toLocaleString();
+    const d = $("d-" + t);
+    d.className = "dot" + (last.age == null ? "" : last.age < 5 ? " ok" : " idle");
+  }
+}
+function add(snap) {
+  for (const [t] of CORE) {
+    const st = snap[t];
+    if (!st) continue;
+    hist[t].push({ rate: Number(st.rate) || 0, lag: st.lag_ms, age: st.age_s });
+    if (hist[t].length > N) hist[t].shift();
+  }
+}
+fetch("api/pipeline").then((r) => (r.ok ? r.json() : Promise.reject())).then((rows) => {
+  rows.forEach((r) => add(r.stages));
+  draw();
+  const ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws`);
+  ws.onmessage = (e) => { const m = JSON.parse(e.data); if (m.t === "health") { add(m.stages); draw(); } };
+}).catch(() => {
+  $("grid").innerHTML = '<div class="empty">This page needs the dashboard backend. Run <code>cd dashboard &amp;&amp; python app.py --replay replay/sample.jsonl</code> or open the live site.</div>';
+});
+</script>
+</body>
+</html>

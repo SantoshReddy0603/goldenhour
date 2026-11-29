@@ -173,7 +173,25 @@ function noteOrder(i) {
   if (!first.has(i.incident_id) && o.status !== "callback" && o.status !== "no_unit" && o.status !== "closed") first.set(i.incident_id, { ts: o.dispatched_ts, eta: o.eta_s });
 }
 
+let voiceOn = false;
+const spoken = new Set();
+$("voice").addEventListener("click", () => {
+  voiceOn = !voiceOn && "speechSynthesis" in window;
+  $("voice").textContent = voiceOn ? "Voice on" : "Voice off";
+  $("voice").classList.toggle("live", voiceOn);
+  if (!voiceOn) speechSynthesis.cancel();
+});
+function announce(i) {
+  if (!voiceOn || i.severity !== "critical" || spoken.has(i.incident_id)) return;
+  spoken.add(i.incident_id);
+  const what = i.type === "panic" ? "panic alert" : i.type || "incident";
+  const where = i.zone ? ` at ${i.zone}` : "";
+  const people = i.occupants_est ? `, about ${i.occupants_est} on board` : "";
+  speechSynthesis.speak(new SpeechSynthesisUtterance(`Critical ${what}, ${i.vehicle_type || "vehicle"} ${i.vehicle_id}${where}${people}.`));
+}
+
 function upsertIncident(i) {
+  announce(i);
   noteOrder(i);
   incs.set(i.incident_id, i);
   drawIncidentMarker(i);
@@ -245,9 +263,9 @@ function card(i) {
   const sev = i.severity === "false_alarm" ? "false alarm" : i.severity;
   const t = new Date((i.timeline || {}).detected_ts || Date.now()).toLocaleTimeString();
   return `<div class="card ${i.severity} ${knownCards.has(i.incident_id) ? "" : "new"}" data-id="${esc(i.incident_id)}">
-    <div class="row"><span><span class="badge">${sev}</span> <span class="title">${esc(i.type)} ${esc(i.vehicle_id)}</span></span><span class="conf">${Math.round((i.confidence || 0) * 100)}%</span></div>
+    <div class="row"><span><span class="badge">${sev}</span> <span class="title">${esc((i.type || "").replace(/^./, (c) => c.toUpperCase()).replace("_", " "))} ${esc(i.vehicle_id)}</span></span><span class="conf">${Math.round((i.confidence || 0) * 100)}%</span></div>
     <div class="mute">${esc(i.vehicle_type)}${i.zone ? " in black spot " + esc(i.zone) : ""} at ${t}${i.occupants_est ? ", about " + i.occupants_est + " on board" : ""}</div>
-    <div class="why">${(i.reasons || []).map((r) => `<span>${esc(r)}</span>`).join("")}</div>
+    <div class="why">${(i.reasons || []).map((r) => `<span>${esc(r).replace(" -&gt; ", " → ")}</span>`).join("")}</div>
     ${timeline(i)}${statusLine(i)}${approved}${btn}</div>`;
 }
 
@@ -320,14 +338,31 @@ async function loadHistory() {
   $("hist").innerHTML = `<table class="hist"><tr><th>Time</th><th>Type</th><th>Vehicle</th><th>Severity</th><th>Outcome</th></tr>${body}</table>`;
 }
 
-$("t-live").onclick = () => tab(true);
-$("t-hist").onclick = () => tab(false);
-function tab(live) {
-  $("t-live").classList.toggle("on", live);
-  $("t-hist").classList.toggle("on", !live);
-  $("feed").hidden = !live;
-  $("hist").hidden = live;
-  if (!live) loadHistory();
+$("t-live").onclick = () => tab("feed");
+$("t-hist").onclick = () => tab("hist");
+$("t-raw").onclick = () => tab("raw");
+let rawTimer = null;
+function tab(which) {
+  $("t-live").classList.toggle("on", which === "feed");
+  $("t-hist").classList.toggle("on", which === "hist");
+  $("t-raw").classList.toggle("on", which === "raw");
+  for (const id of ["feed", "hist", "raw"]) $(id).hidden = id !== which;
+  if (which === "hist") loadHistory();
+  clearInterval(rawTimer);
+  if (which === "raw") { loadStream(); rawTimer = setInterval(loadStream, 2000); }
+}
+/* stream inspector: the newest message on each topic, so the Kafka payloads behind the map are visible */
+const RAW_KEYS = ["severity", "type", "status", "incident_id", "ambulance_id", "eta_s", "peak_g", "occupants_est", "panic"];
+async function loadStream() {
+  if (STATIC) { $("raw").innerHTML = '<p class="muted">Needs the backend: run the dashboard to see topic messages.</p>'; return; }
+  const r = await fetch("/api/stream").catch(() => null);
+  if (!r || !r.ok) return;
+  const d = await r.json();
+  const now = Date.now();
+  $("raw").innerHTML = Object.entries(d).map(([topic, e]) => {
+    const json = esc(JSON.stringify(e.msg, null, 1)).replace(new RegExp(`(&quot;(?:${RAW_KEYS.join("|")})&quot;)`, "g"), "<mark>$1</mark>");
+    return `<div class="rawt"><b>${esc(topic)}</b><small>${Math.max(0, Math.round((now - e.seen_ms) / 1000))} s ago</small><pre>${json}</pre></div>`;
+  }).join("") || '<p class="muted">No messages yet.</p>';
 }
 
 $("feed").addEventListener("click", async (e) => {
@@ -352,6 +387,12 @@ $("demo").addEventListener("click", async (e) => {
   const j = await r.json().catch(() => ({}));
   flash(!r.ok ? j.detail || "failed" : j.mode === "live" ? `running (${j.seconds} s)` : "jumped in replay");
 });
+$("mode").addEventListener("click", async () => {
+  if (mode === "live") return;
+  if (STATIC) return seekStatic("s1");
+  const r = await fetch("/api/scenario", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: "s1" }) });
+  flash(r.ok ? "replay restarted from S1" : "restart failed");
+});
 function flash(t) {
   $("demo-msg").textContent = t;
   setTimeout(() => ($("demo-msg").textContent = ""), 6000);
@@ -363,7 +404,8 @@ fetch("scorecard.json")
   .catch(() => loadStatic().then((d) => d.scorecard))
   .then((m) => {
     if (!m) return;
-    $("score").textContent = `Offline test, ${m.events} real events vs simulator truth: precision ${m.precision.toFixed(2)}, recall ${m.recall.toFixed(2)}, false alarms suppressed ${Math.round(m.false_alarm_suppression * 100)}%, background incidents ${m.background_incidents}, pipeline compute p95 ${Math.round(m.compute_ms_p95)} ms`;
+    $("score").textContent = `Scorecard: precision ${m.precision.toFixed(2)} · recall ${m.recall.toFixed(2)} · false alarms suppressed ${Math.round(m.false_alarm_suppression * 100)}%`;
+    $("score").title = `Offline test, ${m.events} real events vs simulator truth: precision ${m.precision.toFixed(2)}, recall ${m.recall.toFixed(2)}, false alarms suppressed ${Math.round(m.false_alarm_suppression * 100)}%, background incidents ${m.background_incidents}, pipeline compute p95 ${Math.round(m.compute_ms_p95)} ms`;
   })
   .catch(() => {});
 
@@ -376,24 +418,53 @@ if (window.HOLDOUT) {
 }
 
 /* ---------- pipeline health ---------- */
-const STAGES = [
-  ["telemetry.raw", "simulator"], ["telemetry.clean", "normalizer"], ["geofence.events", "detector (optional)"],
-  ["telemetry.enriched", "detector"], ["incidents.candidates", "detector"], ["alerts.stillness", "optional"],
-  ["incidents.critical", "optional"], ["incidents.review", "optional"], ["dispatch.orders", "dispatcher"], ["hotspots", "optional"],
+// the five topics written on Condense, in flow order, with the node that writes each
+const CORE = [
+  ["telemetry.raw", "gh-simulator"], ["telemetry.clean", "gh-normalizer"], ["telemetry.enriched", "gh-detector"],
+  ["incidents.candidates", "gh-detector"], ["dispatch.orders", "gh-dispatcher"],
 ];
-$("health").innerHTML = STAGES.map(([t, who]) => `<div class="stage" id="h-${t}"><label>${t}</label><b>-</b><small>${who}</small></div>`).join("");
+const OPTIONAL = ["geofence.events", "alerts.stillness", "incidents.critical", "incidents.review", "hotspots"];
+const SPARK_N = 60;
+const spark = Object.fromEntries(CORE.map(([t]) => [t, []]));
+$("health").innerHTML =
+  `<div class="flow-title"><b>Condense pipeline</b><small>msgs/s, last 60 s</small></div>` +
+  CORE.map(([t, who], k) => `${k ? '<i class="arrow">→</i>' : ""}<div class="stage" id="h-${t}">
+    <div class="st-top"><label>${t}</label><span class="st-val">-</span></div>
+    <div class="spk"><svg class="spark" viewBox="0 0 ${SPARK_N - 1} 20" preserveAspectRatio="none"><path class="area"/><path class="line"/></svg></div>
+    <small>${who}<span class="st-lag"></span></small></div>`).join("") +
+  `<div class="stage opt" id="h-opt" data-href="pipeline.html"><div class="st-top"><label>Optional</label><span class="st-val">-</span></div><small>5 prebuilt-node topics</small></div>`;
+$("health").addEventListener("click", (e) => {
+  const st = e.target.closest(".stage");
+  if (st) window.open(st.dataset.href || "pipeline.html#" + st.id.slice(2), "_blank");
+});
+function drawSpark(t) {
+  const pts = spark[t], el = $("h-" + t);
+  if (pts.length < 2) return;
+  const max = Math.max(1, ...pts), off = SPARK_N - pts.length;
+  const xy = pts.map((v, k) => `${off + k},${(19 - (v / max) * 17).toFixed(1)}`);
+  el.querySelector(".line").setAttribute("d", "M" + xy.join("L"));
+  el.querySelector(".area").setAttribute("d", `M${off},20L` + xy.join("L") + `L${SPARK_N - 1},20Z`);
+}
 function renderHealth(m) {
-  STAGES.forEach(([s]) => {
+  CORE.forEach(([s]) => {
     const st = m.stages[s];
     if (!st) return;
     const el = $("h-" + s);
-    const lag = st.lag_ms === null ? "" : st.lag_ms < 1000 ? ` ${Math.round(st.lag_ms)} ms` : ` ${(st.lag_ms / 1000).toFixed(1)} s`;
+    const lag = st.lag_ms === null ? "" : st.lag_ms < 1000 ? `${Math.round(st.lag_ms)} ms lag` : `${(st.lag_ms / 1000).toFixed(1)} s lag`;
     const seen = st.age_s === null ? "never" : st.age_s < 2 ? "live" : Math.round(st.age_s) + " s ago";
-    el.querySelector("b").textContent = `${st.rate}/s${lag}`;
+    el.querySelector(".st-val").textContent = `${st.rate}/s`;
+    el.querySelector(".st-lag").textContent = lag ? " · " + lag : "";
     el.classList.toggle("ok", st.age_s !== null && st.age_s < 5);
     el.classList.toggle("idle", st.age_s !== null && st.age_s >= 5);
     el.title = `${s}: rate over 10 s, median lag now minus event time. Last message: ${seen}`;
+    spark[s].push(Number(st.rate) || 0);
+    if (spark[s].length > SPARK_N) spark[s].shift();
+    drawSpark(s);
   });
+  const active = OPTIONAL.filter((t) => m.stages[t] && m.stages[t].age_s !== null && m.stages[t].age_s < 5);
+  const opt = $("h-opt");
+  opt.querySelector(".st-val").textContent = `${active.length} of ${OPTIONAL.length} active`;
+  opt.title = OPTIONAL.map((t) => `${t}: ${m.stages[t] ? m.stages[t].rate + "/s" : "-"}`).join("\n");
 }
 
 /* ---------- socket ---------- */
@@ -424,8 +495,10 @@ function onMessage(m) {
       filtered = m.filtered;
       mode = STATIC ? "offline recording" : m.mode;
       $("mode").textContent = mode;
-      $("demo-label").textContent = m.mode === "live" ? "Demo: run scenario" : "Demo: jump to scenario";
+      $("demo-label").textContent = m.mode === "live" ? "Run scenario" : "Jump to scenario";
       $("mode").className = "pill " + (m.mode === "live" ? "live" : "replay");
+      $("mode").textContent = m.mode === "live" ? mode : mode + " \u21ba";
+      $("mode").title = m.mode === "live" ? "Reading the live Condense topics" : "Replay of recorded topic messages. Click to restart from S1.";
     } else if (m.t === "veh") {
       m.v.forEach(updateVehicle);
     } else if (m.t === "inc") {

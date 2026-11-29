@@ -11,13 +11,16 @@
 <header>
   <div class="brand"><span class="logo">GH</span><div><b>GoldenHour</b><small>Crash and panic response · Bengaluru</small></div></div>
   <div id="demo" data-tip="Demo control. Live: injects this scenario's packets into the pipeline (the same path the SOS page uses). Replay: jumps the replay to it.">
-    <span id="demo-label">Demo: run scenario</span>
-    <button data-s="s1">S1 night crash</button><button data-s="s2">S2 panic off route</button><button data-s="s3">S3 accidental press</button><button data-s="s4">S4 stuck ambulance</button><button data-s="s5">S5 pothole</button>
+    <span id="demo-label">Scenario</span>
+    <div class="seg"><button data-s="s1" title="S1: night truck crash on NH44"><i>1</i>Night crash</button><button data-s="s2" title="S2: bus leaves its route, panic held"><i>2</i>Panic</button><button data-s="s3" title="S3: one short press on a moving bus"><i>3</i>False press</button><button data-s="s4" title="S4: first ambulance does not move"><i>4</i>Stuck ambulance</button><button data-s="s5" title="S5: pothole spike, no incident"><i>5</i>Pothole</button></div>
     <small id="demo-msg"></small>
   </div>
   <div class="hdr-right">
     <span id="mode" class="pill">connecting</span>
-    <a class="pill link" href="sos.html" target="_blank">Passenger SOS page</a>
+    <a class="pill link" href="sos.html" target="_blank">Passenger SOS</a>
+    <a class="pill link" href="try.html" target="_blank">Try it</a>
+    <a class="pill link" href="pipeline.html" target="_blank" title="Rate and lag of each Condense topic">Pipeline</a>
+    <button id="voice" class="pill link" type="button" title="Speak each new critical incident aloud">Voice off</button>
     <span id="clock">--:--:--</span>
   </div>
 </header>
@@ -38,9 +41,10 @@
   <aside>
     <section class="panel" id="feedp">
       <div class="ph"><b>Incident feed</b>
-        <span class="tabs"><button id="t-live" class="on">Live</button><button id="t-hist">History</button></span></div>
+        <span class="tabs"><button id="t-live" class="on">Live</button><button id="t-hist">History</button><button id="t-raw" title="Latest raw message on each topic">Stream</button></span></div>
       <div id="feed" class="scroll"></div>
       <div id="hist" class="scroll" hidden></div>
+      <div id="raw" class="scroll" hidden></div>
     </section>
     <section class="panel" id="prep">
       <div class="ph"><b>Hospital pre-alerts</b><small>sent on dispatch</small></div>
@@ -51,7 +55,7 @@
 
 <section id="health"></section>
 
-<footer><span>Simulated vehicles and incidents. Hospital locations approximate. Map data &copy; OpenStreetMap contributors (ODbL).</span><span id="score"></span><span id="naive"></span></footer>
+<footer><span title="Simulated vehicles and incidents. Hospital locations approximate. Map data &copy; OpenStreetMap contributors (ODbL).">Simulated data &middot; map &copy; OpenStreetMap</span><span id="score"></span><span id="naive"></span></footer>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
 <script src="holdout.js"></script>
