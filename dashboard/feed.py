@@ -32,7 +32,7 @@ def topic(suffix):
 
 def kafka_conf():
     conf = {"bootstrap.servers": os.getenv("KAFKA_BOOTSTRAP", "localhost:19092")}
-    proto = os.getenv("KAFKA_SECURITY_PROTOCOL", "PLAINTEXT")
+    proto = os.getenv("KAFKA_SECURITY_PROTOCOL") or ("SASL_PLAINTEXT" if os.getenv("KAFKA_SASL_USERNAME") else "PLAINTEXT")
     conf["security.protocol"] = proto
     if proto.startswith("SASL"):
         conf["sasl.mechanism"] = os.getenv("KAFKA_SASL_MECHANISM", "SCRAM-SHA-512")

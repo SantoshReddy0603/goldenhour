@@ -3,8 +3,11 @@ import argparse
 import asyncio
 import json
 import logging
+from collections import deque
+import math
 import os
 import sys
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
@@ -21,9 +24,12 @@ from state import State, Store, TOPIC_STAGE, llm_brief, now_ms
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "pipeline"))
 try:
-    from gh.simulator import Sim
-except ImportError:  # dashboard image without the simulator package
-    Sim = None
+    from gh.detector import Detector
+    from gh.dispatcher import Dispatcher
+    from gh.normalizer import Normalizer
+    from gh.simulator import KMPH, Sim, Unit
+except ImportError:  # dashboard image without the pipeline package
+    Sim = Unit = None
 
 log = logging.getLogger("dashboard")
 HERE = Path(__file__).parent
@@ -53,7 +59,7 @@ def set_status(s):
 
 async def broadcast(msg):
     dead = []
-    for ws in clients:
+    for ws in list(clients):
         try:
             await ws.send_text(json.dumps(msg))
         except Exception:
@@ -76,11 +82,18 @@ def event_ts(stage, v):
     return v.get("ts")
 
 
+# latest message seen on each topic, for the stream inspector
+last_msg = {}
+# one health snapshot per second for the last 5 minutes, for the pipeline page
+health_log = deque(maxlen=300)
+
+
 def handle(suffix, v):
     stage = TOPIC_STAGE.get(suffix)
     if stage is None or not isinstance(v, dict):
         return
     state.stats.hit(stage, event_ts(stage, v))
+    last_msg[suffix] = {"seen_ms": now_ms(), "msg": v}
     if suffix in ("telemetry.clean", "telemetry.enriched"):
         state.vehicle(v, suffix == "telemetry.enriched")
     elif stage.startswith("incidents.") and v.get("incident_id"):
@@ -109,12 +122,17 @@ async def ticker():
     """Once a second: changed vehicles, pipeline health, ignored potholes."""
     while True:
         await asyncio.sleep(1)
-        if state.dirty:
-            ids, state.dirty = list(state.dirty), set()
-            await broadcast({"t": "veh", "v": state.vehicle_rows(ids)})
-        for ev in state.flush_filtered():
-            await broadcast({"t": "filt", "ev": ev})
-        await broadcast({"t": "health", "stages": state.stats.snapshot(), "kafka": status["kafka"], "now": now_ms()})
+        try:
+            if state.dirty:
+                ids, state.dirty = list(state.dirty), set()
+                await broadcast({"t": "veh", "v": state.vehicle_rows(ids)})
+            for ev in state.flush_filtered():
+                await broadcast({"t": "filt", "ev": ev})
+            snap = state.stats.snapshot()
+            health_log.append({"now": now_ms(), "stages": snap})
+            await broadcast({"t": "health", "stages": snap, "kafka": status["kafka"], "now": now_ms()})
+        except Exception:
+            log.exception("ticker")
 
 
 @asynccontextmanager
@@ -256,6 +274,142 @@ async def scenario(body: Scenario):
         raise HTTPException(409, "a scenario is already running")
     asyncio.get_running_loop().create_task(run_scenario(body.name))
     return {"ok": True, "mode": "live", "seconds": RUN_SECONDS}
+
+
+TRY_EVENTS = ("crash", "rollover", "pothole", "brake", "accidental", "panic_off_route", "panic_night")
+TRY_T0 = 1_764_290_000_000
+TRY_AT = 30  # second of the run at which the event happens
+
+
+class TryRequest(BaseModel):
+    event: Literal[TRY_EVENTS]
+    peak_g: float = Field(6.0, ge=0, le=20, allow_inf_nan=False)
+    speed_before: float = Field(60.0, ge=0, le=140, allow_inf_nan=False)
+    speed_after: float = Field(10.0, ge=0, le=140, allow_inf_nan=False)
+    night: bool = False
+    people: int = Field(3, ge=1, le=80)
+
+
+if Unit is not None:
+    class TryUnit(Unit):
+        """One vehicle near the NH44 black spot that does one thing at second TRY_AT."""
+
+        def __init__(self, sim, q):
+            super().__init__("KA99T0001", "bus" if q.people >= 10 else "cab", "HOSUR", "861234059999")
+            self.q, self.poly = q, sim.routes["HOSUR"]
+            self.spot = self.poly.dist_of(*sim.scenes["s1"])
+            night = q.night or q.event == "panic_night"
+            self.sim_hour = 2.0 if night else 14.0
+            self.parked = q.event == "panic_off_route"
+
+        def at(self, k):
+            """Position for second k: the vehicle reaches the spot at TRY_AT driving at speed_before."""
+            return self.poly.at(max(0.0, self.spot + self.q.speed_before * KMPH * (k - TRY_AT)))
+
+        def step(self, k, t_ms, rng):
+            q, r = self.q, k - TRY_AT
+            lat, lon, hd = self.at(k)
+            sb, sa, pk = q.speed_before, q.speed_after, q.peak_g
+            pk_ = lambda **kw: self.packet(t_ms, rng, lat, lon, kw.pop("v"), hd, **kw)
+            if q.event == "crash":
+                if r < 0:
+                    return pk_(v=sb + rng.uniform(-1, 1))
+                if r == 0:
+                    return pk_(v=sa, ax=-pk * 0.95, ay=1.4, az=1.1, tilt=4.0)
+                lat, lon, hd = self.at(TRY_AT)
+                return self.packet(t_ms, rng, lat, lon, 0.0, hd, tilt=12.0, ign=0 if r > 3 else 1)
+            if q.event == "rollover":
+                if r < 0:
+                    return pk_(v=sb)
+                return pk_(v=max(0.0, sa - 5 * r), ay=pk * 0.6, az=0.4, tilt=min(95.0, 25.0 * (r + 1)))
+            if q.event == "pothole":
+                if r == 0:
+                    return pk_(v=sa, ax=0.5, az=pk)
+                return pk_(v=sa if r > 0 else sb)
+            if q.event == "brake":
+                if 0 <= r < 4:
+                    return pk_(v=max(sa, sb - (sb - sa) * (r + 1) / 4), ax=-pk, ptype="HB")
+                return pk_(v=sa if r >= 4 else sb)
+            if q.event == "accidental":
+                return pk_(v=sa if r > 0 else sb, ptype="EA" if r == 0 else "NR", panic=int(r == 0))
+            if q.event == "panic_night":
+                press = 0 <= r < 5
+                return pk_(v=sb, ptype="EA" if press else "NR", panic=int(press))
+            # genuine panic, parked about 450 m off the route
+            lat, lon, hd = self.at(TRY_AT)
+            press = 0 <= r < 4
+            return self.packet(t_ms, rng, lat + 0.004, lon, 0.0, hd, ptype="EA" if press else "NR", panic=int(press))
+
+
+def run_try(q):
+    """Simulator -> normalizer -> detector -> dispatcher for one scripted vehicle, in this process."""
+    wall = time.perf_counter()
+    sim = Sim([], background=False, seed=7)
+    sim.scripted.append((0, "try", TryUnit(sim, q)))
+    norm, det, disp = Normalizer(), Detector(), Dispatcher()
+    naive, incidents, orders = False, [], []
+    for n in range(TRY_AT + 40):
+        t = TRY_T0 + n * 1000
+        outs = []
+        for raw in sim.tick(t):
+            if raw["vehicle_reg"] == "KA99T0001":
+                naive = naive or math.sqrt(raw["ax"] ** 2 + raw["ay"] ** 2 + raw["az"] ** 2) > 4 or bool(raw["emergency_status"])
+            for topic, _, clean in norm.process(raw, t):
+                if topic != "clean":
+                    continue
+                disp.handle("clean", None, clean, t)
+                for tp, _, v in det.handle("clean", None, clean, t):
+                    if tp == "candidates":
+                        v["occupants_est"] = q.people
+                        incidents.append(v)
+                        outs += disp.handle("critical" if v["severity"] == "critical" else "review", None, v, t)
+        outs += disp.tick(t)
+        for _, _, o in outs:
+            orders.append(o)
+            sim.on_order(o)
+    ms = round((time.perf_counter() - wall) * 1000)
+    rank = {"false_alarm": 0, "review": 1, "critical": 2}
+    inc = max(incidents, key=lambda i: rank[i["severity"]], default=None)
+    order = next((o for o in orders if o["status"] == "assigned" and inc and o["incident_id"] == inc["incident_id"]), None)
+    gh = {"incident": inc is not None, "ambulance": order is not None}
+    if inc:
+        tl = inc["timeline"]
+        gh.update(type=inc["type"], severity=inc["severity"], confidence=inc["confidence"], reasons=inc["reasons"],
+                  impact_to_detected_ms=tl["detected_ts"] - tl["impact_ts"])
+        if inc["severity"] == "false_alarm":
+            gh["reasons"] = ["single short press, no corroborating signal"] + [r for r in inc["reasons"] if not r.startswith("zone")]
+        gh["verdict"] = {"critical": "critical", "review": "operator review", "false_alarm": "false alarm"}[inc["severity"]]
+    else:
+        gh.update(verdict="no incident", reasons=["no crash signature, no panic press"])
+    if order:
+        gh.update(impact_to_dispatched_ms=order["dispatched_ts"] - inc["timeline"]["impact_ts"],
+                  ambulance_id=order["ambulance_id"], eta_s=order["eta_s"], hospital=order["hospital"]["name"],
+                  dispatch_reason=order["reason"])
+    return {"event": q.event, "mode": MODE, "naive": {"ambulance": naive,
+            "verdict": "ambulance dispatched" if naive else "no action",
+            "rule": "ambulance for any packet over 4 g or any panic press"},
+            "goldenhour": gh, "compute_ms": ms, "packets_in_run": TRY_AT + 40, "kafka_used": False}
+
+
+@app.post("/api/try")
+def try_it(body: TryRequest):
+    """Naive rule vs the real pipeline on one scripted event. Pure in-process, never touches Kafka."""
+    if Sim is None:
+        raise HTTPException(501, "pipeline package not available in this image")
+    return run_try(body)
+
+
+@app.get("/api/pipeline")
+async def pipeline_history():
+    """Per-second rate and lag of every topic over the last 5 minutes."""
+    return list(health_log)
+
+
+@app.get("/api/stream")
+async def stream():
+    """Latest raw message per topic, as read from the broker or the replay."""
+    shown = ("telemetry.raw", "telemetry.clean", "telemetry.enriched", "incidents.candidates", "dispatch.orders")
+    return {k: last_msg[k] for k in shown if k in last_msg}
 
 
 @app.get("/api/history")
