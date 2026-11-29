@@ -24,17 +24,25 @@ def read(bootstrap, topic, window, idle=4.0):
     conf = config.kafka_conf("check")
     if bootstrap:
         conf["bootstrap.servers"] = bootstrap
-    conf.update({"group.id": f"check-{time.time()}", "enable.auto.commit": False})
+    conf.update({"group.id": f"{config.group_id('check')}-{int(time.time())}", "enable.auto.commit": False})
     c = Consumer(conf)
     since = int((time.time() - window) * 1000)
     parts = c.list_topics(topic, timeout=10).topics[topic].partitions
-    c.assign(c.offsets_for_times([TopicPartition(topic, p, since) for p in parts], 10))
+    start = c.offsets_for_times([TopicPartition(topic, p, since) for p in parts], 10)
+    # stop at the end offsets seen now, so a topic that is still being written does not keep us reading
+    end = {p: c.get_watermark_offsets(TopicPartition(topic, p), timeout=10)[1] for p in parts}
+    todo = {tp.partition for tp in start if 0 <= tp.offset < end[tp.partition]}
+    c.assign([tp for tp in start if tp.partition in todo])
     out, last = [], time.time()
-    while time.time() - last < idle:
+    while todo and time.time() - last < idle:
         m = c.poll(0.5)
         if m is None or m.error():
             continue
         last = time.time()
+        if m.offset() >= end[m.partition()] - 1:
+            todo.discard(m.partition())
+        if m.offset() >= end[m.partition()]:
+            continue
         out.append(json.loads(m.value()))
     c.close()
     return out

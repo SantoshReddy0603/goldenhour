@@ -22,17 +22,20 @@ class Result:
         return [o for o in self.orders if o["incident_id"] == iid]
 
 
-def run(scenarios, seconds, offsets=None, mode="split", background=True, control=None, alerts=False, seed=7):
+def run(scenarios, seconds, offsets=None, mode="split", background=True, control=None, alerts=False, seed=7,
+        sim=None, faults=None):
     """mode: 'split' routes candidates by severity like the Split utility, 'candidates' feeds them all.
-    control: {second: message} operator actions injected at that second."""
-    sim = Sim(scenarios, background=background, offsets=offsets, seed=seed)
+    control: {second: message} operator actions injected at that second.
+    sim: a prepared Sim to use instead of building one; faults: f(packets) -> packets applied every tick."""
+    sim = sim or Sim(scenarios, background=background, offsets=offsets, seed=seed)
     norm, det, disp = Normalizer(), Detector(), Dispatcher()
     res = Result()
     for n in range(seconds):
         t = T0 + n * 1000
         wall = time.perf_counter()
         outs = []
-        for raw in sim.tick(t):
+        packets = sim.tick(t)
+        for raw in faults(packets) if faults else packets:
             for topic, _, clean in norm.process(raw, t):
                 if topic != "clean":
                     continue

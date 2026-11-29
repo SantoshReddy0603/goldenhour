@@ -1,0 +1,242 @@
+[
+ {
+  "incident_id": "INC-KA57F3390-1795934219348",
+  "vehicle_id": "KA57F3390",
+  "type": "panic",
+  "severity": "false_alarm",
+  "status": "callback",
+  "hops_ms": {
+   "device->raw": 1,
+   "raw->clean": 121,
+   "clean->candidate": 198,
+   "candidate->order": 200
+  },
+  "trigger_to_order_ms": 520,
+  "impact_to_order_ms": 520
+ },
+ {
+  "incident_id": "INC-KA51D8812-1795934219348",
+  "vehicle_id": "KA51D8812",
+  "type": "crash",
+  "severity": "critical",
+  "status": "assigned",
+  "hops_ms": {
+   "device->raw": 1,
+   "raw->clean": 121,
+   "clean->candidate": 199,
+   "candidate->order": 199
+  },
+  "trigger_to_order_ms": 520,
+  "impact_to_order_ms": 520
+ },
+ {
+  "incident_id": "INC-KA01G7745-1795934229348",
+  "vehicle_id": "KA01G7745",
+  "type": "crash",
+  "severity": "critical",
+  "status": "assigned",
+  "hops_ms": {
+   "device->raw": 1,
+   "raw->clean": 160,
+   "clean->candidate": 171,
+   "candidate->order": 209
+  },
+  "trigger_to_order_ms": 541,
+  "impact_to_order_ms": 541
+ },
+ {
+  "incident_id": "INC-KA01F4521-1795934311348",
+  "vehicle_id": "KA01F4521",
+  "type": "panic",
+  "severity": "critical",
+  "status": "assigned",
+  "hops_ms": {
+   "device->raw": 1,
+   "raw->clean": 87,
+   "clean->candidate": 27,
+   "candidate->order": 187
+  },
+  "trigger_to_order_ms": 302,
+  "impact_to_order_ms": 302
+ },
+ {
+  "incident_id": "INC-KA51D8812-1795935121998",
+  "vehicle_id": "KA51D8812",
+  "type": "crash",
+  "severity": "critical",
+  "status": "assigned",
+  "hops_ms": {
+   "device->raw": 1,
+   "raw->clean": 109,
+   "clean->candidate": 57,
+   "candidate->order": 92
+  },
+  "trigger_to_order_ms": 259,
+  "impact_to_order_ms": 259
+ },
+ {
+  "incident_id": "INC-KA57F3390-1795935121998",
+  "vehicle_id": "KA57F3390",
+  "type": "panic",
+  "severity": "false_alarm",
+  "status": "callback",
+  "hops_ms": {
+   "device->raw": 1,
+   "raw->clean": 110,
+   "clean->candidate": 56,
+   "candidate->order": 92
+  },
+  "trigger_to_order_ms": 259,
+  "impact_to_order_ms": 259
+ },
+ {
+  "incident_id": "INC-KA01G7745-1795935131998",
+  "vehicle_id": "KA01G7745",
+  "type": "crash",
+  "severity": "critical",
+  "status": "assigned",
+  "hops_ms": {
+   "device->raw": 1,
+   "raw->clean": 150,
+   "clean->candidate": 226,
+   "candidate->order": 104
+  },
+  "trigger_to_order_ms": 481,
+  "impact_to_order_ms": 481
+ },
+ {
+  "incident_id": "INC-KA01F4521-1795935213998",
+  "vehicle_id": "KA01F4521",
+  "type": "panic",
+  "severity": "critical",
+  "status": "assigned",
+  "hops_ms": {
+   "device->raw": 1,
+   "raw->clean": 80,
+   "clean->candidate": 86,
+   "candidate->order": 59
+  },
+  "trigger_to_order_ms": 226,
+  "impact_to_order_ms": 226
+ },
+ {
+  "incident_id": "INC-KA51D8812-1795936024850",
+  "vehicle_id": "KA51D8812",
+  "type": "crash",
+  "severity": "critical",
+  "status": "assigned",
+  "hops_ms": {
+   "device->raw": 1,
+   "raw->clean": 66,
+   "clean->candidate": 115,
+   "candidate->order": 307
+  },
+  "trigger_to_order_ms": 489,
+  "impact_to_order_ms": 489
+ },
+ {
+  "incident_id": "INC-KA57F3390-1795936024850",
+  "vehicle_id": "KA57F3390",
+  "type": "panic",
+  "severity": "false_alarm",
+  "status": "callback",
+  "hops_ms": {
+   "device->raw": 1,
+   "raw->clean": 66,
+   "clean->candidate": 115,
+   "candidate->order": 307
+  },
+  "trigger_to_order_ms": 489,
+  "impact_to_order_ms": 489
+ },
+ {
+  "incident_id": "INC-KA01G7745-1795936034850",
+  "vehicle_id": "KA01G7745",
+  "type": "crash",
+  "severity": "critical",
+  "status": "assigned",
+  "hops_ms": {
+   "device->raw": 2,
+   "raw->clean": 104,
+   "clean->candidate": 91,
+   "candidate->order": 111
+  },
+  "trigger_to_order_ms": 308,
+  "impact_to_order_ms": 308
+ },
+ {
+  "incident_id": "INC-KA01F4521-1795936116850",
+  "vehicle_id": "KA01F4521",
+  "type": "panic",
+  "severity": "critical",
+  "status": "assigned",
+  "hops_ms": {
+   "device->raw": 1,
+   "raw->clean": 45,
+   "clean->candidate": 131,
+   "candidate->order": 92
+  },
+  "trigger_to_order_ms": 269,
+  "impact_to_order_ms": 269
+ },
+ {
+  "incident_id": "INC-KA57F3390-1795936927746",
+  "vehicle_id": "KA57F3390",
+  "type": "panic",
+  "severity": "false_alarm",
+  "status": "callback",
+  "hops_ms": {
+   "device->raw": 1,
+   "raw->clean": 59,
+   "clean->candidate": 174,
+   "candidate->order": 154
+  },
+  "trigger_to_order_ms": 388,
+  "impact_to_order_ms": 388
+ },
+ {
+  "incident_id": "INC-KA51D8812-1795936927746",
+  "vehicle_id": "KA51D8812",
+  "type": "crash",
+  "severity": "critical",
+  "status": "assigned",
+  "hops_ms": {
+   "device->raw": 1,
+   "raw->clean": 59,
+   "clean->candidate": 175,
+   "candidate->order": 154
+  },
+  "trigger_to_order_ms": 389,
+  "impact_to_order_ms": 389
+ },
+ {
+  "incident_id": "INC-KA01G7745-1795936937746",
+  "vehicle_id": "KA01G7745",
+  "type": "crash",
+  "severity": "critical",
+  "status": "assigned",
+  "hops_ms": {
+   "device->raw": 1,
+   "raw->clean": 95,
+   "clean->candidate": 151,
+   "candidate->order": 163
+  },
+  "trigger_to_order_ms": 410,
+  "impact_to_order_ms": 410
+ },
+ {
+  "incident_id": "INC-KA01F4521-1795937019746",
+  "vehicle_id": "KA01F4521",
+  "type": "panic",
+  "severity": "critical",
+  "status": "assigned",
+  "hops_ms": {
+   "device->raw": 1,
+   "raw->clean": 201,
+   "clean->candidate": 65,
+   "candidate->order": 103
+  },
+  "trigger_to_order_ms": 370,
+  "impact_to_order_ms": 370
+ }
+]
