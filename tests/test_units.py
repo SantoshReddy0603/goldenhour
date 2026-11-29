@@ -346,6 +346,31 @@ def test_dispatcher_picks_nearest_free_ambulance_and_trauma_hospital():
     assert o2["ambulance_id"] == "AMB-B"  # first one is busy
 
 
+
+def test_dispatcher_deduplicates_same_impact_with_different_incident_ids():
+    d = dispatcher_with_ambs()
+    first = d.on_incident(incident("INC-CANONICAL"), NOW)
+    assert first[0][2]["ambulance_id"] == "AMB-A"
+
+    duplicate = incident("INC-DUPLICATE")
+    duplicate["timeline"]["detected_ts"] += 500
+    assert d.on_incident(duplicate, NOW + 500) == []
+    assert "INC-DUPLICATE" not in d.inc
+    assert d.inc["INC-CANONICAL"]["amb"] == "AMB-A"
+    assert d.ambs["AMB-B"]["busy"] is False
+
+
+def test_dispatcher_escalates_duplicate_fingerprint_on_canonical_incident():
+    d = dispatcher_with_ambs()
+    review = incident("INC-CANONICAL", sev="review", typ="crash")
+    assert d.on_incident(review, NOW) == []
+    critical = incident("INC-DUPLICATE", sev="critical", typ="crash")
+    critical["timeline"]["detected_ts"] += 500
+    out = d.on_incident(critical, NOW + 500)
+    assert out[0][2]["incident_id"] == "INC-CANONICAL"
+    assert out[0][2]["ambulance_id"] == "AMB-A"
+    assert "INC-DUPLICATE" not in d.inc
+
 def test_dispatcher_review_waits_for_approval_then_dismiss_calls_back():
     d = dispatcher_with_ambs()
     assert d.on_incident(incident(sev="review", typ="panic"), NOW) == []

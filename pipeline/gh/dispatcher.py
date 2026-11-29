@@ -137,6 +137,23 @@ class Dispatcher:
         if now - (inc.get("timeline") or {}).get("impact_ts", now) > MAX_AGE_MS:
             return []
         rec = self.inc.get(iid)
+        if rec is None:
+            timeline = inc.get("timeline") or {}
+            impact_ts = timeline.get("impact_ts")
+            if impact_ts is not None:
+                # Different upstream IDs can describe the same physical impact.
+                # Reuse the canonical incident so a duplicate cannot reserve another unit.
+                for existing_id, existing in self.inc.items():
+                    old_inc = existing.get("inc") or {}
+                    old_ts = (old_inc.get("timeline") or {}).get("impact_ts")
+                    if (old_inc.get("vehicle_id") == inc.get("vehicle_id")
+                            and old_inc.get("type") == inc.get("type")
+                            and old_ts == impact_ts):
+                        if existing.get("closed") or RANK[sev] <= RANK[old_inc["severity"]]:
+                            return []
+                        iid, rec = existing_id, existing
+                        inc = dict(inc, incident_id=existing_id)
+                        break
         if rec is not None and rec["closed"]:
             return []
         if rec is not None and RANK[sev] <= RANK[rec["inc"]["severity"]]:
