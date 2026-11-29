@@ -129,7 +129,7 @@ def test_normalizer_rejects_nonfinite_and_extreme_sensor_values():
         (raw(5, ax=1e308), "bad_accel"),
     ]
     for packet, reason in cases:
-        before = n.dropped[reason]
+        before = n.dropped.get(reason, 0)
         assert n.process(packet, NOW) == []
         assert n.dropped[reason] == before + 1
 
