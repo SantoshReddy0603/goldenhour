@@ -578,6 +578,62 @@ def test_kafka_offsets_commit_only_after_outputs_are_acknowledged(monkeypatch):
     assert len(Consumer.commits) == 1
     assert Consumer.commits[0][0].offset == 42
 
+def test_kafka_failed_output_restores_processor_state(monkeypatch):
+    pytest.importorskip("confluent_kafka")
+    from gh import kafkaio
+
+    class Message:
+        def error(self):
+            return None
+        def topic(self):
+            return "raw"
+        def partition(self):
+            return 0
+        def offset(self):
+            return 9
+        def key(self):
+            return b"V1"
+        def value(self):
+            return b'{"sample": true}'
+
+    class Consumer:
+        commits = 0
+        def consume(self, **kwargs):
+            return [Message()]
+        def commit(self, offsets=None, asynchronous=True):
+            Consumer.commits += 1
+        def close(self):
+            pass
+
+    class Producer:
+        def flush(self, timeout):
+            kafkaio.stop.set()
+            return 1
+        def poll(self, timeout):
+            pass
+        def produce(self, topic, value, key, on_delivery):
+            pass
+
+    class Processor:
+        def __init__(self):
+            self.count = 0
+        def handle(self, topic, key, value, now):
+            self.count += 1
+            return [("clean", key, {"ok": True})]
+
+    proc = Processor()
+    consumer = Consumer()
+    monkeypatch.setattr(kafkaio, "make_consumer", lambda *a, **k: consumer)
+    monkeypatch.setattr(kafkaio, "make_producer", lambda *a, **k: Producer())
+    monkeypatch.setattr(kafkaio, "install_signals", lambda: None)
+    kafkaio.stop.clear()
+    try:
+        kafkaio.run("test", proc, {"raw": "raw"}, {"clean": "clean"})
+    finally:
+        kafkaio.stop.clear()
+    assert proc.count == 0
+    assert Consumer.commits == 0
+
 def test_simulator_consumes_orders_whenever_sink_is_kafka(monkeypatch):
     pytest.importorskip("confluent_kafka")
     from gh import simulator

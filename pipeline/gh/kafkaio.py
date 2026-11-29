@@ -4,6 +4,7 @@ A processor exposes `inputs` (short topic names), `outputs` (short names) and
 `handle(short_topic, key, value, now_ms) -> [(short_topic, key, value)]`, plus an
 optional `tick(now_ms)` with the same return shape. All logic stays testable
 without Kafka; only this module touches confluent-kafka."""
+import copy
 import json
 import logging
 import signal
@@ -98,6 +99,7 @@ def run(role, proc, in_topics, out_topics):
     backoff = 1.0
     while not stop.is_set():
         consumer = producer = None
+        snapshot = None
         try:
             producer = make_producer(role)
             consumer = make_consumer(role, list(in_topics.values()))
@@ -106,6 +108,8 @@ def run(role, proc, in_topics, out_topics):
             last_tick = 0
             while not stop.is_set():
                 msgs = consumer.consume(num_messages=200, timeout=0.2)
+                # Roll back in-memory state if publishing or committing this batch fails.
+                snapshot = copy.deepcopy(proc.__dict__)
                 now = now_ms()
                 outs = []
                 processed = []
@@ -159,9 +163,20 @@ def run(role, proc, in_topics, out_topics):
                     partitions = [TopicPartition(topic, partition, offset)
                                   for (topic, partition), offset in offsets.items()]
                     consumer.commit(offsets=partitions, asynchronous=False)
+                snapshot = None
         except KafkaException as e:
+            if snapshot is not None:
+                proc.__dict__.clear()
+                proc.__dict__.update(snapshot)
+                if hasattr(proc, "dropped"):
+                    health.stats["rejected"] = proc.dropped
             log.error("kafka error: %s; retrying in %.0fs", e, backoff)
         except Exception:
+            if snapshot is not None:
+                proc.__dict__.clear()
+                proc.__dict__.update(snapshot)
+                if hasattr(proc, "dropped"):
+                    health.stats["rejected"] = proc.dropped
             log.exception("unexpected error; retrying in %.0fs", backoff)
         finally:
             if producer:
