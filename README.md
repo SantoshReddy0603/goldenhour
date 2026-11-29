@@ -2,10 +2,13 @@
 
 Real-time crash and panic response for Bengaluru buses, trucks and cabs: detect the incident from AIS-140 telemetry, filter false alarms, dispatch the nearest ambulance and trauma hospital in seconds, and show it all on a live control-room dashboard. The pipeline runs on Condense.
 
+Measured: on the four live Condense nodes, the first order on `dispatch.orders` follows the impact by 389 ms median (541 ms max) over 16 incidents (12 dispatches, 4 callbacks). On held-out events the thresholds never saw, it dispatches 39 of 40 crashes and rollovers, and sends no ambulance for any of 60 potholes, hard brakes and accidental presses.
+
 ## Judges: start here
 
-1. See it with no setup: `pip install -r dashboard/requirements.txt`, then `cd dashboard && python app.py --replay replay/sample.jsonl` and open http://localhost:8080 (demo buttons s1 to s5 jump to each scenario).
-2. Run the checks: `pip install -r pipeline/requirements.txt pytest`, then `python -m pytest -q tests` and `python scripts/scorecard.py` (in-process, no Kafka).
+1. See it with no install at all: open `dashboard/static/index.html` in a browser. It plays a bundled 200 s recording of the dashboard (`dashboard/static/replay_static.js`, made by `python dashboard/tools/make_static.py`), and the s1 to s5 buttons jump to each scenario; operator buttons need the backend. The same folder works on any static host.
+   With the backend: `pip install -r dashboard/requirements.txt`, then `cd dashboard && python app.py --replay replay/sample.jsonl` and open http://localhost:8080 (demo buttons s1 to s5 jump to each scenario).
+2. Run the checks: `pip install -r pipeline/requirements.txt pytest`, then `python -m pytest -q tests`, `python scripts/scorecard.py` and `python scripts/holdout.py` (in-process, no Kafka).
 3. Run the full pipeline locally: `scripts/run_local.sh all` (Docker), then `python scripts/check_e2e.py`. On Condense: [docs/condense-deploy.md](docs/condense-deploy.md).
 
 | | Status |
@@ -50,9 +53,9 @@ Zone checks (black spots, hospital areas) and the stillness check run inside the
 
 | Criterion | Evidence |
 |---|---|
-| Use of Condense (30) | Four custom Transform nodes on one image, topic table above, [docs/condense-deploy.md](docs/condense-deploy.md), screenshot `docs/screenshots/condense_pipeline_running.jpg` |
+| Use of Condense (30) | Four custom Transform nodes on one image, topic table above, measured end-to-end and per-node latency on Condense in [docs/condense-deploy.md](docs/condense-deploy.md) (raw rows in `docs/evidence/condense_hops.json`), screenshot `docs/screenshots/condense_pipeline_running.jpg` |
 | Mobility impact (25) | Problem figures above, minutes-saved card on the dashboard, [docs/writeup.md](docs/writeup.md) |
-| Technical completeness (20) | Tests in `tests/`, offline scorecard (`python scripts/scorecard.py`), local compose, retry and reconnect in every Kafka client |
+| Technical completeness (20) | Tests in `tests/`, scorecard on the tuned scenarios plus a held-out check on unseen randomised events with packet loss (`scripts/holdout.py`), throughput bench (`scripts/bench.py`), local compose, retry and reconnect in every Kafka client |
 | Innovation (15) | False-alarm triage of panic presses, stuck-ambulance re-assignment, hospital pre-alert |
 | Presentation (10) | Replay dashboard, demo buttons, [docs/video-script.md](docs/video-script.md) |
 
@@ -61,6 +64,7 @@ Zone checks (black spots, hospital areas) and the stillness check run inside the
 - `pipeline/` simulator and Kafka transforms (one image, `ROLE` env)
 - `dashboard/` FastAPI + WebSocket backend, static Leaflet frontend, `static/sos.html` passenger page
 - `dashboard/replay/sample.jsonl` recorded messages for all scenarios (no Kafka needed)
+- `dashboard/static/replay_static.js` the dashboard's own message stream for one replay pass, so `index.html` runs from disk
 - `ksql/` optional hotspots query, not deployed on Condense
 - `docs/` contract, architecture, write-up, declarations, video script, screenshots
 - `docker-compose.yml` local Redpanda plus all roles
@@ -103,14 +107,36 @@ Measured against the simulator's ground truth: all five scenarios over the 30-ve
 | Incidents raised by background traffic | 0 |
 | Impact to dispatch, wall clock, local stack (s1 / s2 / s4) | 267 ms / 474 ms / 290 ms (see `docs/condense-deploy.md`) |
 | Impact to dispatch, wall clock, on the four Condense nodes (s1 / s2 / s4) | 527 ms / 305 ms / 547 ms; s3 callback only, s5 no incident (see `docs/condense-deploy.md`) |
+| Per node on Condense, median over 16 incidents (normalizer / detector / dispatcher) | 100 ms / 123 ms / 154 ms, impact to first order median 389 ms, max 541 ms (`python scripts/hops.py`) |
+| Throughput, all three stages on one core, no broker | about 2,800 packets/s (about 2,800 vehicles at 1 Hz), 0.35 ms per packet (`python scripts/bench.py`) |
 | Pipeline compute for the tick that dispatches, p50 / p95 | about 15-20 ms / 15-35 ms (in-process, no network or broker) |
 | Minutes saved per dispatched incident vs a 30 min phone call | 12 to 17 min (model, see write-up) |
 
-Condense end-to-end numbers, per scenario, are in `docs/condense-deploy.md`. The scenarios are the ones the thresholds were tuned on, so treat precision and recall as regression checks, not field accuracy.
+Condense end-to-end numbers, per scenario, are in `docs/condense-deploy.md`. The scenarios above are the ones the thresholds were tuned on, so they are regression checks. The held-out check (`python scripts/holdout.py`, also asserted in `tests/test_scenarios.py`) uses events the thresholds never saw: 10 unseen seeds, crashes anywhere on any route at 30 to 80 km/h and 4.5 to 9 g, rollovers, three panic patterns, accidental presses, potholes and hard braking, with 2% of packets dropped, 2% duplicated and 2% late.
+
+| Held-out (10 seeds, 120 events) | Result |
+|---|---|
+| Crashes and rollovers dispatched | 39 of 40 (the miss: the only packet with the impact was dropped) |
+| Genuine panics escalated | 20 of 20 (12 dispatched, 8 to operator review) |
+| Accidental presses, no ambulance sent | 20 of 20 |
+| Potholes and hard brakes, no incident | 40 of 40 |
+| Incidents from background traffic | 0 |
+| Slowest crash impact to dispatch | 2 s (simulated time) |
+
+It is still synthetic data, not field accuracy.
 
 ## Data generator and the 5 scenarios
 
-The simulator (`pipeline/`) drives about 30 vehicles and 6 ambulances on Bengaluru routes: `cd pipeline && ROLE=simulator python -m gh.main --scenario s1` (`--sink http --url <webhook>` posts to a webhook instead of Kafka). Scenarios: `s1_night_crash`, `s2_panic_deviation`, `s3_accidental_panic`, `s4_ambulance_stuck`, `s5_pothole`. Pass one with `--scenario`, several comma separated, or `all`. To see all of them without any infrastructure use the replay command above. The dashboard header has demo buttons for s1..s5: live, they inject that scenario's packets through the same path as the SOS page (`CONDENSE_WEBHOOK_URL`, or `telemetry.raw`); in replay mode they jump to the scenario.
+The simulator (`pipeline/`) drives about 30 vehicles and 6 ambulances on Bengaluru routes: `cd pipeline && ROLE=simulator python -m gh.main --scenario s1` (`--sink http --url <webhook>` posts to a webhook instead of Kafka). Scenarios: `s1_night_crash`, `s2_panic_deviation`, `s3_accidental_panic`, `s4_ambulance_stuck`, `s5_pothole`. Pass one with `--scenario`, several comma separated, or `all`.
+
+| Scenario | What you should see |
+|---|---|
+| s1 night truck crash on NH44 | critical crash, nearest ambulance and trauma hospital assigned within a second, hospital pre-alert, then enroute |
+| s2 bus leaves its route, stops, panic held | critical panic with reasons (off route, stopped, night, held), ambulance plus police unit |
+| s3 one short press on a moving bus | false alarm, callback order, no ambulance |
+| s4 bus crash, first ambulance does not move | assigned, then reassigned to the next unit after 60 s |
+| s5 pothole spike | impact flag on the packet, no incident |
+ To see all of them without any infrastructure use the replay command above. The dashboard header has demo buttons for s1..s5: live, they inject that scenario's packets through the same path as the SOS page (`CONDENSE_WEBHOOK_URL`, or `telemetry.raw`); in replay mode they jump to the scenario.
 
 ## What is simulated
 
