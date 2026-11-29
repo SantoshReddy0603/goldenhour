@@ -70,7 +70,7 @@ class Health:
     def __init__(self, port):
         self.stats = {"in": 0, "out": 0, "errors": 0, "connected": False, "restarts": 0}
         self.server = None
-        if not port:
+        if port is None or str(port).strip() == "":
             return
         stats = self.stats
 
@@ -114,6 +114,8 @@ def run(role, proc, in_topics, out_topics):
         try:
             producer = make_producer(role)
             consumer = make_consumer(role, list(in_topics.values()))
+            if hasattr(consumer, "list_topics"):
+                consumer.list_topics(timeout=10)
             health.stats["connected"] = True
             log.info("%s running: in=%s out=%s", role, list(in_topics.values()), list(out_topics.values()))
             backoff = 1.0
