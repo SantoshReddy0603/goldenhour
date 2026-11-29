@@ -11,7 +11,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
-from confluent_kafka import Consumer, KafkaException, Producer
+from confluent_kafka import Consumer, KafkaException, Producer, TopicPartition
 
 from . import config
 
@@ -38,27 +38,31 @@ def make_producer(role):
 def make_consumer(role, topics, group=None, reset="earliest"):
     conf = config.kafka_conf(role)
     conf.update({"group.id": group or config.group_id(role), "auto.offset.reset": reset,
-                 "enable.auto.commit": True, "auto.commit.interval.ms": 2000,
+                 "enable.auto.commit": False, "enable.auto.offset.store": False,
                  "allow.auto.create.topics": False})
     c = Consumer(conf)
     c.subscribe(topics)
     return c
 
 
-def send(producer, topic, key, value):
+def send(producer, topic, key, value, delivery_errors=None):
     data = json.dumps(value, separators=(",", ":")).encode()
     k = key.encode() if isinstance(key, str) else key
+    def delivered(err, msg):
+        _delivered(err, msg, delivery_errors)
     while True:
         try:
-            producer.produce(topic, data, k, on_delivery=_delivered)
+            producer.produce(topic, data, k, on_delivery=delivered)
             return
         except BufferError:
             producer.poll(0.2)
 
 
-def _delivered(err, msg):
+def _delivered(err, msg, delivery_errors=None):
     if err:
         log.error("delivery failed %s: %s", msg.topic(), err)
+        if delivery_errors is not None:
+            delivery_errors.append(err)
 
 
 class Health:
@@ -104,6 +108,7 @@ def run(role, proc, in_topics, out_topics):
                 msgs = consumer.consume(num_messages=200, timeout=0.2)
                 now = now_ms()
                 outs = []
+                processed = []
                 for m in msgs:
                     if m.error():
                         if m.error().fatal():
@@ -119,9 +124,13 @@ def run(role, proc, in_topics, out_topics):
                     key = m.key().decode("utf-8", "replace") if m.key() else None
                     try:
                         outs += proc.handle(by_full[m.topic()], key, value, now)
+                        processed.append(m)
                     except Exception:
                         health.stats["errors"] += 1
                         log.exception("handler error on %s", m.topic())
+                        # Do not advance the consumer offset past an input whose
+                        # state transition failed. The batch will be replayed.
+                        raise
                 if now - last_tick >= 500 and hasattr(proc, "tick"):
                     last_tick = now
                     try:
@@ -129,10 +138,27 @@ def run(role, proc, in_topics, out_topics):
                     except Exception:
                         health.stats["errors"] += 1
                         log.exception("tick error")
+                        raise
+                delivery_errors = []
                 for short, key, value in outs:
-                    send(producer, out_topics[short], key, value)
+                    send(producer, out_topics[short], key, value, delivery_errors)
                     health.stats["out"] += 1
-                producer.poll(0)
+                if outs:
+                    remaining = producer.flush(10)
+                    if remaining:
+                        raise RuntimeError(f"{remaining} Kafka output message(s) were not delivered before timeout")
+                    if delivery_errors:
+                        raise RuntimeError(f"Kafka output delivery failed: {delivery_errors[0]}")
+                # At-least-once processing: acknowledge inputs only after every
+                # output from this batch has been broker-acknowledged.
+                if processed:
+                    offsets = {}
+                    for m in processed:
+                        key = (m.topic(), m.partition())
+                        offsets[key] = max(offsets.get(key, 0), m.offset() + 1)
+                    partitions = [TopicPartition(topic, partition, offset)
+                                  for (topic, partition), offset in offsets.items()]
+                    consumer.commit(offsets=partitions, asynchronous=False)
         except KafkaException as e:
             log.error("kafka error: %s; retrying in %.0fs", e, backoff)
         except Exception:

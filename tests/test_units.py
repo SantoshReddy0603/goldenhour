@@ -456,6 +456,7 @@ def test_kafka_consumer_error_does_not_tear_down_client(monkeypatch):
     class Consumer:
         made = 0
         calls = 0
+        commits = 0
 
         def __init__(self):
             Consumer.made += 1
@@ -469,12 +470,15 @@ def test_kafka_consumer_error_does_not_tear_down_client(monkeypatch):
         def close(self):
             pass
 
+        def commit(self, offsets=None, asynchronous=True):
+            Consumer.commits += 1
+
     class Producer:
         def poll(self, t):
             pass
 
         def flush(self, t):
-            pass
+            return 0
 
     monkeypatch.setattr(kafkaio, "make_consumer", lambda *a, **k: Consumer())
     monkeypatch.setattr(kafkaio, "make_producer", lambda *a, **k: Producer())
@@ -485,6 +489,7 @@ def test_kafka_consumer_error_does_not_tear_down_client(monkeypatch):
     finally:
         kafkaio.stop.clear()
     assert Consumer.made == 1 and Consumer.calls == 3
+    assert Consumer.commits == 0  # error-only poll batches must not advance offsets
 
 
 def test_simulator_consumes_orders_whenever_sink_is_kafka(monkeypatch):
