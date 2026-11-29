@@ -155,3 +155,8 @@ Vehicles, incidents, ambulances and tracker packets are synthetic. Hospital loca
 ## License and attribution
 
 MIT. Map data (c) OpenStreetMap contributors, ODbL. Tiles from tile.openstreetmap.org for demo use.
+
+### Dispatcher state recovery
+
+
+The dashboard SQLite history is also mounted at /app/data through the named dashboard_data volume in Docker Compose. File-backed SQLite uses WAL mode and a five-second busy timeout to improve concurrent read/write behavior; replay mode continues to use an in-memory database.

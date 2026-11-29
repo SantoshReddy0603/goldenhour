@@ -59,7 +59,10 @@ services:
   dispatcher:
     <<: *role
     # no Split transform locally, so read the detector's candidates directly
-    environment: {<<: *env, ROLE: dispatcher, DISPATCH_INPUT: candidates}
+    environment:
+      <<: *env
+      ROLE: dispatcher
+      DISPATCH_INPUT: candidates
 
   simulator:
     <<: *role
@@ -78,6 +81,11 @@ services:
       KAFKA_SECURITY_PROTOCOL: PLAINTEXT
     ports:
       - "${DASHBOARD_PORT:-8080}:8080"
+    volumes:
+      - dashboard_data:/app/data
     depends_on:
       topics:
         condition: service_completed_successfully
+
+volumes:
+  dashboard_data:

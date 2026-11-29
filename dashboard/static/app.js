@@ -433,21 +433,63 @@ function onMessage(m) {
 }
 
 let everOpened = false;
+let socket = null;
+let reconnectDelay = 1000;
+let reconnectTimer = null;
 function connect() {
   if (location.protocol === "file:") return loadStatic().then(playStatic);
+  if (socket && (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING)) return;
   const ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws`);
-  ws.onopen = () => (everOpened = true);
-  ws.onmessage = (ev) => onMessage(JSON.parse(ev.data));
+  socket = ws;
+  ws.onopen = () => {
+    everOpened = true;
+    stopStatic();
+    reconnectDelay = 1000;
+    if (reconnectTimer !== null) clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  };
+  ws.onmessage = (ev) => {
+    try {
+      onMessage(JSON.parse(ev.data));
+    } catch (err) {
+      console.warn("Ignoring malformed dashboard WebSocket message", err);
+    }
+  };
+  ws.onerror = () => ws.close();
   ws.onclose = () => {
+    if (socket === ws) socket = null;
     // no backend behind this page at all (static host): play the bundled recording instead
-    if (!everOpened) return loadStatic().then(playStatic, () => setTimeout(connect, 2000));
+    if (!everOpened) return loadStatic().then((rec) => {
+      if (!socket || socket.readyState !== WebSocket.OPEN) playStatic(rec);
+    }, scheduleReconnect);
     $("mode").textContent = "reconnecting";
-    setTimeout(connect, 2000);
+    scheduleReconnect();
   };
 }
+function scheduleReconnect() {
+  if (reconnectTimer !== null) return;
+  const delay = reconnectDelay;
+  reconnectDelay = Math.min(reconnectDelay * 2, 30000);
+  const jitter = Math.random() * Math.min(delay * 0.2, 1000);
+  reconnectTimer = setTimeout(() => {
+    reconnectTimer = null;
+    connect();
+  }, delay + jitter);
+}
+window.addEventListener("online", () => {
+  if (reconnectTimer !== null) clearTimeout(reconnectTimer);
+  reconnectTimer = null;
+  if (!socket || socket.readyState === WebSocket.CLOSED) connect();
+});
 
 /* ---------- offline recording (tools/make_static.py) for a page with no backend ---------- */
 let STATIC = null;
+let staticTimer = null;
+function stopStatic() {
+  if (staticTimer !== null) clearInterval(staticTimer);
+  staticTimer = null;
+  STATIC = null;
+}
 function loadStatic() {
   if (window.GH_STATIC) return Promise.resolve(window.GH_STATIC);
   return new Promise((ok, fail) => {
@@ -469,8 +511,10 @@ function playStatic(rec) {
     : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, shift(x, d)]))
     : v;
   seekStatic(null);
-  setInterval(() => {
-    const st = STATIC, msgs = st.rec.msgs, now = Date.now();
+  staticTimer = setInterval(() => {
+    const st = STATIC;
+    if (!st) return;
+    const msgs = st.rec.msgs, now = Date.now();
     while (st.idx < msgs.length && st.t0 + msgs[st.idx][0] <= now) onMessage(shift(msgs[st.idx++][1], st.t0 - st.rec.recorded_ms));
     if (st.idx >= msgs.length) {
       st.idx = 0;

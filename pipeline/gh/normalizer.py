@@ -45,12 +45,14 @@ def _find(flat, name):
 
 
 def _num(v):
+    """Parse a finite numeric value; NaN/Infinity must never enter telemetry state."""
     if isinstance(v, bool):
         return None
     try:
-        return float(v)
-    except (TypeError, ValueError):
+        n = float(v)
+    except (TypeError, ValueError, OverflowError):
         return None
+    return n if math.isfinite(n) else None
 
 
 def _ts_ms(v):
@@ -138,6 +140,11 @@ class Normalizer:
             vid = r["vehicle_reg"]
         if vid in (None, ""):
             return None, "missing_vehicle_id"
+        vid = str(vid).strip()
+        if not vid:
+            return None, "missing_vehicle_id"
+        if len(vid) > 64 or any(ord(c) < 32 for c in vid):
+            return None, "bad_vehicle_id"
         lat, lon = _num(_find(flat, "lat")), _num(_find(flat, "lon"))
         if lat is None or lon is None:
             if kind == "condense-sim" and _unknown_logged < 5:
@@ -156,15 +163,35 @@ class Normalizer:
             return None, "bad_ts"
         if ts > now + FUTURE_MS:
             return None, "future_ts"
-        speed = _num(_find(flat, "speed"))
+        raw_speed = _find(flat, "speed")
+        speed = _num(raw_speed)
+        if raw_speed is not None and speed is None:
+            return None, "bad_speed"
         if speed is not None and not (0 <= speed <= 400):
             return None, "bad_speed"
+        # Reject malformed or physically implausible accelerometer values before
+        # squaring them in the detector (which could otherwise overflow).
+        acc = {}
+        for axis in ("ax", "ay", "az"):
+            raw_axis = r.get(axis)
+            value = _num(raw_axis) if raw_axis is not None else 0.0
+            if raw_axis is not None and (value is None or abs(value) > 100):
+                return None, "bad_accel"
+            acc[axis] = value if value is not None else 0.0
+        raw_tilt = r.get("tilt")
+        tilt = _num(raw_tilt) if raw_tilt is not None else 0.0
+        if raw_tilt is not None and (tilt is None or abs(tilt) > 360):
+            return None, "bad_tilt"
         seq = _find(flat, "seq")
         seq = int(_num(seq)) if _num(seq) is not None else ts
-        acc = {k: (_num(r.get(k)) or 0.0) for k in ("ax", "ay", "az")}
-        panic = bool(r.get("emergency_status")) or r.get("packet_type") == "EA" or kind == "sos-app"
+        # Tracker flags may arrive as strings; bool("0") is True, so parse explicitly.
+        panic = _flag(r.get("emergency_status")) or r.get("packet_type") == "EA" or kind == "sos-app"
         ptype = r.get("packet_type") or ("EA" if kind == "sos-app" else "NR")
         ign = _find(flat, "ignition")
+        raw_power = r.get("main_pwr")
+        if raw_power is None:
+            raw_power = r.get("main_power")
+        main_power = _flag(raw_power) if raw_power is not None else True
         pkt = {
             "schema": SCHEMA,
             "vehicle_id": str(vid),
@@ -178,10 +205,10 @@ class Normalizer:
             "speed_kmph": speed,
             "heading_deg": _num(_find(flat, "heading")),
             "ignition": _flag(ign) if ign is not None else True,
-            "main_power": _flag(r["main_pwr"]) if "main_pwr" in r else True,
+            "main_power": main_power,
             "panic": panic,
             "accel_g": {"x": acc["ax"], "y": acc["ay"], "z": acc["az"]},
-            "tilt_deg": _num(r.get("tilt")) or 0.0,
+            "tilt_deg": tilt,
             "route_id": r.get("route_id"),
             "packet_type": ptype,
         }

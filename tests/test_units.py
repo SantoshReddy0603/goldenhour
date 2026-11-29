@@ -75,6 +75,14 @@ def test_normalizer_dlq_reasons():
         assert n.dropped[reason] == before + 1
 
 
+def test_normalizer_parses_string_emergency_and_power_flags():
+    n = Normalizer()
+    off = n.process(raw(1, emergency_status="0", main_pwr="0"), NOW)[0][2]
+    on = n.process(raw(2, emergency_status="1", main_power="0", main_pwr=None), NOW)[0][2]
+    assert off["panic"] is False and off["main_power"] is False
+    assert on["panic"] is True and on["main_power"] is False
+
+
 def test_normalizer_sos_app_packet():
     out = Normalizer().process({"src": "sos-app", "vehicle_reg": "KA01F4521", "lat": 12.93, "lon": 77.62,
                                 "device_ts": NOW, "note": "driver unwell"}, NOW)
@@ -117,6 +125,27 @@ def test_normalizer_accepts_batches():
     outs = Normalizer().process([raw(1), raw(2, ts=NOW + 1000)], NOW)
     assert len(outs) == 2
 
+
+
+def test_normalizer_rejects_nonfinite_and_extreme_sensor_values():
+    n = Normalizer()
+    cases = [
+        (raw(1, ax=float("nan")), "bad_accel"),
+        (raw(2, ay=float("inf")), "bad_accel"),
+        (raw(3, tilt=float("nan")), "bad_tilt"),
+        (raw(4, speed=float("nan")), "bad_speed"),
+        (raw(5, ax=1e308), "bad_accel"),
+    ]
+    for packet, reason in cases:
+        before = n.dropped.get(reason, 0)
+        assert n.process(packet, NOW) == []
+        assert n.dropped[reason] == before + 1
+
+
+def test_normalizer_rejects_oversized_vehicle_identifier():
+    n = Normalizer()
+    assert n.process(raw(vehicle_reg="V" * 65), NOW) == []
+    assert n.dropped["bad_vehicle_id"] == 1
 
 # triage
 
@@ -187,6 +216,15 @@ def test_detector_rollover_by_tilt():
     assert len(incs) == 1 and incs[0]["type"] == "rollover" and incs[0]["severity"] == "critical"
 
 
+
+def test_detector_rollover_accepts_negative_tilt():
+    d = Detector()
+    incs = feed(d, [clean(NOW, 30), clean(NOW + 1000, 25, tilt=-75.0)])
+    assert len(incs) == 1
+    assert incs[0]["type"] == "rollover"
+    assert incs[0]["impact"]["tilt_deg"] == -75
+    assert any("tilt -75" in reason for reason in incs[0]["reasons"])
+
 def test_detector_crash_cooldown():
     d = Detector()
     seq = [clean(NOW, 60), clean(NOW + 1000, 10, ax=-6.0), clean(NOW + 2000, 0, ax=-5.0)]
@@ -246,12 +284,16 @@ def dispatcher_with_ambs():
     return d
 
 
+
 def test_dispatcher_picks_nearest_free_ambulance_and_trauma_hospital():
     d = dispatcher_with_ambs()
     o = d.on_incident(incident(), NOW)[0][2]
     assert o["ambulance_id"] == "AMB-A" and o["status"] == "assigned" and o["hospital"]["trauma"]
-    o2 = d.on_incident(incident("INC-X-2"), NOW)[0][2]
+    second = incident("INC-X-2")
+    second["timeline"].update(impact_ts=NOW + 1000, detected_ts=NOW + 1000)
+    o2 = d.on_incident(second, NOW + 1000)[0][2]
     assert o2["ambulance_id"] == "AMB-B"  # first one is busy
+
 
 
 def test_dispatcher_review_waits_for_approval_then_dismiss_calls_back():
@@ -409,6 +451,32 @@ def test_dispatcher_missing_speed_does_not_confirm_stillness():
     assert d.pos["X"]["still_since"] is None
 
 
+
+def test_kafka_health_readiness_distinguishes_alive_from_connected():
+    import json
+    import urllib.error
+    import urllib.request
+    from gh.kafkaio import Health
+
+    health = Health(0)
+    try:
+        port = health.server.server_address[1]
+        with urllib.request.urlopen("http://127.0.0.1:%s/" % port) as response:
+            assert response.status == 200
+            assert json.loads(response.read())["ok"] is True
+        try:
+            urllib.request.urlopen("http://127.0.0.1:%s/ready" % port)
+        except urllib.error.HTTPError as error:
+            assert error.code == 503
+        else:
+            raise AssertionError("readiness should fail before Kafka connects")
+        health.stats["connected"] = True
+        with urllib.request.urlopen("http://127.0.0.1:%s/ready" % port) as response:
+            assert response.status == 200
+            assert json.loads(response.read())["connected"] is True
+    finally:
+        health.close()
+
 def test_kafka_consumer_error_does_not_tear_down_client(monkeypatch):
     pytest.importorskip("confluent_kafka")
     from gh import kafkaio
@@ -436,6 +504,7 @@ def test_kafka_consumer_error_does_not_tear_down_client(monkeypatch):
     class Consumer:
         made = 0
         calls = 0
+        commits = 0
 
         def __init__(self):
             Consumer.made += 1
@@ -449,12 +518,15 @@ def test_kafka_consumer_error_does_not_tear_down_client(monkeypatch):
         def close(self):
             pass
 
+        def commit(self, offsets=None, asynchronous=True):
+            Consumer.commits += 1
+
     class Producer:
         def poll(self, t):
             pass
 
         def flush(self, t):
-            pass
+            return 0
 
     monkeypatch.setattr(kafkaio, "make_consumer", lambda *a, **k: Consumer())
     monkeypatch.setattr(kafkaio, "make_producer", lambda *a, **k: Producer())
@@ -465,6 +537,195 @@ def test_kafka_consumer_error_does_not_tear_down_client(monkeypatch):
     finally:
         kafkaio.stop.clear()
     assert Consumer.made == 1 and Consumer.calls == 3
+    assert Consumer.commits == 0  # error-only poll batches must not advance offsets
+
+
+
+def test_kafka_offsets_commit_only_after_outputs_are_acknowledged(monkeypatch):
+    pytest.importorskip("confluent_kafka")
+    from gh import kafkaio
+
+    class Message:
+        def error(self):
+            return None
+
+        def topic(self):
+            return "raw"
+
+        def partition(self):
+            return 0
+
+        def offset(self):
+            return 41
+
+        def key(self):
+            return b"V1"
+
+        def value(self):
+            return b'{"sample": true}'
+
+    class Consumer:
+        commits = []
+
+        def __init__(self):
+            self.calls = 0
+
+        def consume(self, **kwargs):
+            self.calls += 1
+            if self.calls == 1:
+                return [Message()]
+            kafkaio.stop.set()
+            return []
+
+        def commit(self, offsets=None, asynchronous=True):
+            assert producer.flushed
+            Consumer.commits.append(offsets)
+
+        def close(self):
+            pass
+
+    class Producer:
+        flushed = False
+
+        def produce(self, topic, value, key, on_delivery):
+            class Delivered:
+                def topic(self):
+                    return topic
+            on_delivery(None, Delivered())
+
+        def poll(self, timeout):
+            pass
+
+        def flush(self, timeout):
+            self.flushed = True
+            return 0
+
+    producer = Producer()
+    consumer = Consumer()
+    class Processor:
+        def handle(self, topic, key, value, now):
+            return [("clean", key, {"ok": True})]
+
+    monkeypatch.setattr(kafkaio, "make_consumer", lambda *a, **k: consumer)
+    monkeypatch.setattr(kafkaio, "make_producer", lambda *a, **k: producer)
+    monkeypatch.setattr(kafkaio, "install_signals", lambda: None)
+    kafkaio.stop.clear()
+    try:
+        kafkaio.run("test", Processor(), {"raw": "raw"}, {"clean": "clean"})
+    finally:
+        kafkaio.stop.clear()
+    assert len(Consumer.commits) == 1
+    assert Consumer.commits[0][0].offset == 42
+
+def test_kafka_failed_output_restores_processor_state(monkeypatch):
+    pytest.importorskip("confluent_kafka")
+    from gh import kafkaio
+
+    class Message:
+        def error(self):
+            return None
+        def topic(self):
+            return "raw"
+        def partition(self):
+            return 0
+        def offset(self):
+            return 9
+        def key(self):
+            return b"V1"
+        def value(self):
+            return b'{"sample": true}'
+
+    class Consumer:
+        commits = 0
+        def consume(self, **kwargs):
+            return [Message()]
+        def commit(self, offsets=None, asynchronous=True):
+            Consumer.commits += 1
+        def close(self):
+            pass
+
+    class Producer:
+        def flush(self, timeout):
+            kafkaio.stop.set()
+            return 1
+        def poll(self, timeout):
+            pass
+        def produce(self, topic, value, key, on_delivery):
+            pass
+
+    class Processor:
+        def __init__(self):
+            self.count = 0
+        def handle(self, topic, key, value, now):
+            self.count += 1
+            return [("clean", key, {"ok": True})]
+
+    proc = Processor()
+    consumer = Consumer()
+    monkeypatch.setattr(kafkaio, "make_consumer", lambda *a, **k: consumer)
+    monkeypatch.setattr(kafkaio, "make_producer", lambda *a, **k: Producer())
+    monkeypatch.setattr(kafkaio, "install_signals", lambda: None)
+    kafkaio.stop.clear()
+    try:
+        kafkaio.run("test", proc, {"raw": "raw"}, {"clean": "clean"})
+    finally:
+        kafkaio.stop.clear()
+    assert proc.count == 0
+    assert Consumer.commits == 0
+
+
+def test_kafka_partition_commit_error_restores_processor_state(monkeypatch):
+    pytest.importorskip("confluent_kafka")
+    from gh import kafkaio
+
+    class Message:
+        def error(self): return None
+        def topic(self): return "raw"
+        def partition(self): return 0
+        def offset(self): return 12
+        def key(self): return b"V1"
+        def value(self): return b'{"sample": true}'
+
+    class PartitionResult:
+        error = RuntimeError("broker rejected offset commit")
+
+    class Consumer:
+        def consume(self, **kwargs): return [Message()]
+        def commit(self, offsets=None, asynchronous=True):
+            assert producer.flushed
+            kafkaio.stop.set()
+            return [PartitionResult()]
+        def close(self): pass
+
+    class Producer:
+        flushed = False
+        def produce(self, topic, value, key, on_delivery):
+            class Delivered:
+                def topic(self): return topic
+            on_delivery(None, Delivered())
+        def poll(self, timeout): pass
+        def flush(self, timeout):
+            self.flushed = True
+            return 0
+
+    class Processor:
+        def __init__(self): self.count = 0
+        def handle(self, topic, key, value, now):
+            self.count += 1
+            return [("clean", key, {"ok": True})]
+
+    producer = Producer()
+    consumer = Consumer()
+    proc = Processor()
+    monkeypatch.setattr(kafkaio, "make_consumer", lambda *a, **k: consumer)
+    monkeypatch.setattr(kafkaio, "make_producer", lambda *a, **k: producer)
+    monkeypatch.setattr(kafkaio, "install_signals", lambda: None)
+    kafkaio.stop.clear()
+    try:
+        kafkaio.run("test", proc, {"raw": "raw"}, {"clean": "clean"})
+    finally:
+        kafkaio.stop.clear()
+    assert proc.count == 0
 
 
 def test_simulator_consumes_orders_whenever_sink_is_kafka(monkeypatch):
@@ -487,7 +748,7 @@ def test_simulator_consumes_orders_whenever_sink_is_kafka(monkeypatch):
     assert made == [1]
 
 
-def test_sos_endpoint_rejects_markup_in_vehicle_reg():
+def test_sos_endpoint_rejects_markup_and_non_finite_coordinates():
     pytest.importorskip("confluent_kafka")
     import sys
     from pathlib import Path
@@ -495,13 +756,92 @@ def test_sos_endpoint_rejects_markup_in_vehicle_reg():
     from pydantic import ValidationError
     from app import Sos
     assert Sos(vehicle_reg="KA01AB1234", lat=12.9, lon=77.6).vehicle_reg == "KA01AB1234"
-    for bad in ('<img src=x onerror=alert(1)>', 'A' * 40, "KA'01"):
+    for bad in ('<img src=x onerror=alert(1)>', 'A' * 40, "KA'01", "   "):
         try:
             Sos(vehicle_reg=bad, lat=12.9, lon=77.6)
         except ValidationError:
             continue
         raise AssertionError(bad)
+    for lat, lon in ((float("nan"), 77.6), (12.9, float("inf")), (float("-inf"), 77.6)):
+        try:
+            Sos(vehicle_reg="KA01AB1234", lat=lat, lon=lon)
+        except ValidationError:
+            continue
+        raise AssertionError((lat, lon))
 
+
+
+def test_operator_request_schema_rejects_invalid_actions_and_identifiers():
+    pytest.importorskip("confluent_kafka")
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "dashboard"))
+    from pydantic import ValidationError
+    from app import Operator
+
+    assert Operator(action="approve", incident_id="INC-123").action == "approve"
+    for payload in (
+        {"action": "execute", "incident_id": "INC-123"},
+        {"action": "dismiss", "incident_id": ""},
+        {"action": "ack", "incident_id": "I" * 129},
+        {"action": "ack", "incident_id": "INC-123", "operator": "bad operator name"},
+    ):
+        try:
+            Operator(**payload)
+        except ValidationError:
+            continue
+        raise AssertionError(payload)
+
+
+
+def test_dashboard_sqlite_store_uses_wal_and_persists_incidents(tmp_path):
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "dashboard"))
+    from state import Store
+    path = tmp_path / "incidents.db"
+    store = Store(str(path))
+    assert store.db.execute("PRAGMA journal_mode").fetchone()[0].lower() == "wal"
+    record = {"incident_id": "INC-PERSIST", "timeline": {"detected_ts": NOW}, "severity": "critical"}
+    store.save(record)
+    store.db.close()
+    recovered = Store(str(path))
+    assert recovered.recent(10)[0]["incident_id"] == "INC-PERSIST"
+    recovered.db.close()
+
+def test_dashboard_history_rejects_out_of_range_limits():
+    pytest.importorskip("confluent_kafka")
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "dashboard"))
+    from fastapi.testclient import TestClient
+    from app import app
+    client = TestClient(app)
+    assert client.get("/api/history?limit=0").status_code == 422
+    assert client.get("/api/history?limit=-1").status_code == 422
+    assert client.get("/api/history?limit=501").status_code == 422
+
+
+
+def test_dashboard_websocket_reconnect_uses_backoff_and_guards_bad_messages():
+    from pathlib import Path
+    js = (Path(__file__).resolve().parents[1] / "dashboard" / "static" / "app.js").read_text()
+    assert "reconnectDelay = Math.min(reconnectDelay * 2, 30000)" in js
+    assert "Math.random() * Math.min(delay * 0.2, 1000)" in js
+    assert "Ignoring malformed dashboard WebSocket message" in js
+    assert 'window.addEventListener("online"' in js
+    assert "socket.readyState === WebSocket.CONNECTING" in js
+
+
+
+def test_dashboard_stops_offline_replay_when_live_websocket_opens():
+    from pathlib import Path
+    js = (Path(__file__).resolve().parents[1] / "dashboard" / "static" / "app.js").read_text()
+    assert "stopStatic();" in js[js.index("ws.onopen"):js.index("ws.onmessage")]
+    assert "let staticTimer = null;" in js
+    assert "if (staticTimer !== null) clearInterval(staticTimer);" in js
+    assert "if (!st) return;" in js
+    assert "if (!socket || socket.readyState !== WebSocket.OPEN) playStatic(rec);" in js
 
 def test_dashboard_escapes_ids_in_map_tooltips():
     import re

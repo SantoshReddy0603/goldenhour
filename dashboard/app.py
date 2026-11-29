@@ -7,10 +7,11 @@ import os
 import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Literal
 
 import httpx
 import uvicorn
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -167,9 +168,9 @@ async def forward(packet, key):
 
 
 class Operator(BaseModel):
-    action: str
-    incident_id: str
-    operator: str = "op-1"
+    action: Literal["approve", "dismiss", "ack"]
+    incident_id: str = Field(min_length=1, max_length=128)
+    operator: str = Field(default="op-1", min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_.-]+$")
 
 
 @app.post("/api/operator")
@@ -186,9 +187,9 @@ async def operator(body: Operator):
 
 
 class Sos(BaseModel):
-    vehicle_reg: str = Field(max_length=20, pattern=r"^[A-Za-z0-9 _-]+$")
-    lat: float = Field(ge=-90, le=90)
-    lon: float = Field(ge=-180, le=180)
+    vehicle_reg: str = Field(max_length=20, pattern=r"^[A-Za-z0-9][A-Za-z0-9 _-]*$")
+    lat: float = Field(ge=-90, le=90, allow_inf_nan=False)
+    lon: float = Field(ge=-180, le=180, allow_inf_nan=False)
     note: str = Field("", max_length=500)
 
 
@@ -258,8 +259,8 @@ async def scenario(body: Scenario):
 
 
 @app.get("/api/history")
-async def history(limit: int = 100):
-    return store.recent(min(limit, 500))
+async def history(limit: int = Query(default=100, ge=1, le=500)):
+    return store.recent(limit)
 
 
 @app.get("/")
