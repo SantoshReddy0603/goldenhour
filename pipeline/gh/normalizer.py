@@ -188,6 +188,10 @@ class Normalizer:
         panic = _flag(r.get("emergency_status")) or r.get("packet_type") == "EA" or kind == "sos-app"
         ptype = r.get("packet_type") or ("EA" if kind == "sos-app" else "NR")
         ign = _find(flat, "ignition")
+        raw_power = r.get("main_pwr")
+        if raw_power is None:
+            raw_power = r.get("main_power")
+        main_power = _flag(raw_power) if raw_power is not None else True
         pkt = {
             "schema": SCHEMA,
             "vehicle_id": str(vid),
@@ -201,7 +205,7 @@ class Normalizer:
             "speed_kmph": speed,
             "heading_deg": _num(_find(flat, "heading")),
             "ignition": _flag(ign) if ign is not None else True,
-            "main_power": _flag(r.get("main_pwr", r.get("main_power"))) if r.get("main_pwr", r.get("main_power")) is not None else True,
+            "main_power": main_power,
             "panic": panic,
             "accel_g": {"x": acc["ax"], "y": acc["ay"], "z": acc["az"]},
             "tilt_deg": tilt,

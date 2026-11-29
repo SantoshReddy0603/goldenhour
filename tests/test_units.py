@@ -78,9 +78,9 @@ def test_normalizer_dlq_reasons():
 def test_normalizer_parses_string_emergency_and_power_flags():
     n = Normalizer()
     off = n.process(raw(1, emergency_status="0", main_pwr="0"), NOW)[0][2]
-    on = n.process(raw(2, emergency_status="1", main_power="1", main_pwr=None), NOW)[0][2]
+    on = n.process(raw(2, emergency_status="1", main_power="0", main_pwr=None), NOW)[0][2]
     assert off["panic"] is False and off["main_power"] is False
-    assert on["panic"] is True and on["main_power"] is True
+    assert on["panic"] is True and on["main_power"] is False
 
 
 def test_normalizer_sos_app_packet():
